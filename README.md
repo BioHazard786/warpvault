@@ -4,7 +4,7 @@
 
 Paste a password, an API key, a `.env` file or a private key. Your browser (or terminal) encrypts it with **AES-256-GCM** before anything touches the network, and you get a link. The decryption key lives only in the link's `#fragment`, which browsers never send to a server, so **the server stores ciphertext it can't read**. By default the secret destroys itself the first time it's opened.
 
-Part of the Warp family: [Warpstash](https://github.com/BioHazard786/warpstash) (temporary file hosting), [WarpDrop](https://github.com/BioHazard786/warpdrop) (device-to-device transfer) and Warpvault (secrets).
+Part of the Warp family: [warplabs.info](https://warplabs.info).
 
 👉 **Live:** [vault.warplabs.info](https://vault.warplabs.info)
 
