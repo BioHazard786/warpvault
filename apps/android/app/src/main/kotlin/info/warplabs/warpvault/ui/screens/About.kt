@@ -5,7 +5,6 @@ package info.warplabs.warpvault.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,7 +39,7 @@ fun AboutPage(onBack: () -> Unit, onLicenses: () -> Unit) {
 
         SectionHeader("The developer")
         LinkRow(0, 1, R.drawable.ic_code, "Mohd Zaid", "@BioHazard786 on GitHub", leading = {
-            Image(painterResource(R.drawable.developer_avatar), null, Modifier.size(40.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+            Image(painterResource(R.drawable.developer_avatar), null, Modifier.size(40.dp).clip(MaterialShapes.Cookie4Sided.toShape()), contentScale = ContentScale.Crop)
         }) { uri.openUri(GITHUB) }
 
         SectionHeader("Legal")
