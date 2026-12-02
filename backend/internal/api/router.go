@@ -208,6 +208,9 @@ func NewRouter(rc *RouterConfig) http.Handler {
 		})
 	})
 
+	// Android App Links: lets share links open the app (see apps/android/README.md).
+	r.Get("/.well-known/assetlinks.json", serveAssetLinks(rc.Config))
+
 	// 7. Fallbacks
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		serveErrorPage(w, r, rc.StaticFS, http.StatusNotFound)
@@ -243,4 +246,28 @@ func NewRouter(rc *RouterConfig) http.Handler {
 	}
 
 	return r
+}
+
+func serveAssetLinks(cfg *config.Config) http.HandlerFunc {
+	var prints []string
+	for _, p := range cfg.AndroidCertSHA256 {
+		if p = strings.TrimSpace(p); p != "" {
+			prints = append(prints, p)
+		}
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if len(prints) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		writeJSON(w, http.StatusOK, []any{map[string]any{
+			"relation": []string{"delegate_permission/common.handle_all_urls"},
+			"target": map[string]any{
+				"namespace":                "android_app",
+				"package_name":             cfg.AndroidPackage,
+				"sha256_cert_fingerprints": prints,
+			},
+		}})
+	}
 }

@@ -1,7 +1,7 @@
 # Warpvault protocol v1
 
-The server stores opaque blobs and never sees a key. The browser (`web/src/lib/vault.ts`) and the CLI
-(`cli/internal/vault`) implement this document and must both reproduce `fixtures/vectors.json`
+The server stores opaque blobs and never sees a key. The browser (`web/src/lib/vault.ts`), the CLI
+(`cli/internal/vault`) and the Android app (`apps/android`, `vault/Vault.kt`) implement this document and must all reproduce `fixtures/vectors.json`
 byte for byte (regenerate with `bun scripts/gen-fixtures.mjs` from `web/`).
 
 ## 1. Share link

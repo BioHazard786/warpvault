@@ -46,6 +46,10 @@ type Config struct {
 	TrustProxy         bool          `env:"WARPVAULT_TRUST_PROXY" envDefault:"false"`
 	LogLevel           string        `env:"WARPVAULT_LOG_LEVEL" envDefault:"info"`
 	LogFormat          string        `env:"WARPVAULT_LOG_FORMAT" envDefault:"text"`
+	// AndroidCertSHA256 are the signing-certificate fingerprints of the Android app, served at
+	// /.well-known/assetlinks.json so share links open the app. Empty = the file is not served.
+	AndroidCertSHA256 []string `env:"WARPVAULT_ANDROID_CERT_SHA256" envSeparator:","`
+	AndroidPackage    string   `env:"WARPVAULT_ANDROID_PACKAGE" envDefault:"com.biohazard786.warpvault"`
 }
 
 // LoadConfig parses flags and environment variables with sensible defaults.

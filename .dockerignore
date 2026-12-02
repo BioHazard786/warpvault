@@ -8,6 +8,7 @@ data/
 # Binaries and build outputs
 /warpvault
 /warpvault-*
+apps/
 cli/
 protocol/
 backend/web/dist/*

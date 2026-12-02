@@ -64,6 +64,12 @@ Precedence, highest first: `-s` flag, `WARPVAULT_SERVER`, the saved config, the 
 
 ---
 
+## 📱 Android
+
+A native Kotlin app (Jetpack Compose, Material 3 Expressive) that encrypts and decrypts on the phone: share text or a file into it, open links or scan a QR. See [apps/android](apps/android/README.md).
+
+---
+
 ## 🐳 Self-Hosting
 
 ### Docker Compose (prebuilt image)
@@ -116,6 +122,7 @@ vault.example.com {
 | `WARPVAULT_ALLOWED_EXPIRIES` | `burn,1h,12h,24h,72h` | Lifetimes the UI offers and the API accepts |
 | `WARPVAULT_AUTH_TOKEN` | *(none)* | If set, creating secrets needs this token. Reading needs none |
 | `WARPVAULT_TRUST_PROXY` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` (only behind a proxy you control) |
+| `WARPVAULT_ANDROID_CERT_SHA256` | *(none)* | Signing-key fingerprint(s) of the Android app; serves `/.well-known/assetlinks.json` so links open it |
 
 More in [.env.example](.env.example).
 

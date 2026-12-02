@@ -370,3 +370,20 @@ func TestWebManifestContentType(t *testing.T) {
 		t.Fatalf("expected application/manifest+json, got %d %q", rec.Code, got)
 	}
 }
+
+func TestAssetLinks(t *testing.T) {
+	get := func(prints []string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		serveAssetLinks(&config.Config{AndroidPackage: "com.example.app", AndroidCertSHA256: prints}).
+			ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/assetlinks.json", nil))
+		return rec
+	}
+	if code := get([]string{" "}).Code; code != http.StatusNotFound {
+		t.Fatalf("without fingerprints: got %d, want 404", code)
+	}
+	rec := get([]string{" AA:BB ", ""})
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"sha256_cert_fingerprints":["AA:BB"]`) || !strings.Contains(body, `"package_name":"com.example.app"`) {
+		t.Fatalf("got %d %s", rec.Code, body)
+	}
+}
