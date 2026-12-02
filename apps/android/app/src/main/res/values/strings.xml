@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Warpvault</string>
+    <string name="copied">Copied</string>
+    <string name="copy_too_large">Too large to copy. Save it as a file instead.</string>
+    <string name="saved">Saved</string>
+    <string name="save_failed">Couldn\'t save the file. The secret is still open: try again.</string>
+    <string name="scan_unavailable">QR scanning needs Google Play services. Paste the link instead.</string>
+    <string name="share_unreadable">Couldn\'t read what was shared.</string>
+</resources>

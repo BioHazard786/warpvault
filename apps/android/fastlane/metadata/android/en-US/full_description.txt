@@ -1,0 +1,15 @@
+Warpvault shares passwords, API keys, .env files and private keys as a one-time link. The secret is encrypted on your phone (AES-256-GCM) before anything touches the network, and the key lives only in the link, so the server stores ciphertext it cannot read. By default the secret destroys itself the first time it is opened.
+
+<br><b>Features:</b>
+
+- Burn after reading, or keep a secret until it expires
+- Optional passphrase: a leaked link alone cannot open the secret
+- Text or files, from the app or Share → Warpvault in any app
+- Share links open straight in the app; scan or show a link as a QR code
+- History of your links, with a delete button for each
+- Secrets are hidden from screenshots and the recents screen
+- Material 3 Expressive design with Material You colors and an AMOLED theme
+- Self-hostable: point the app at your own server in Settings
+- Open source, no ads, no tracking, no account
+
+Works with the Warpvault web app (vault.warplabs.info) and the warpvault command-line tool.

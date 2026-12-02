@@ -1,0 +1,1 @@
+Share passwords and secrets end-to-end encrypted. They burn after one read.

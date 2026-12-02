@@ -1,0 +1,5 @@
+v1.1.0 - First Android release
+ - Share text and files as encrypted, burn-after-reading links
+ - Optional passphrase and expiry
+ - Share links open in the app; QR codes both ways
+ - Material You and AMOLED themes
