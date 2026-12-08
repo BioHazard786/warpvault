@@ -19,13 +19,17 @@ Nothing binds a public port: a same-host proxy is the only way in. The container
 ## 1. Run it
 
 ```bash
-git clone https://github.com/BioHazard786/warpvault.git && cd warpvault
-cp deploy/production.env.example .env     # set WARPVAULT_BASE_URL to your https:// address
+mkdir warpvault && cd warpvault
+curl -fsSL https://raw.githubusercontent.com/BioHazard786/warpvault/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/BioHazard786/warpvault/main/deploy/production.env.example -o .env
+# set WARPVAULT_BASE_URL in .env to your https:// address
 docker compose up -d
 curl -s http://127.0.0.1:8080/healthz      # ok
 ```
 
-To pin a release instead of `latest`, set `WARPVAULT_VERSION=v1.1.0` in `.env`. `docker compose up -d --build` builds from source instead of pulling.
+To pin a release instead of `latest`, set `WARPVAULT_VERSION=v1.1.0` in `.env`.
+
+To run your own changes, clone the repository and build the image under a local tag: `docker build -t ghcr.io/biohazard786/warpvault:dev . && WARPVAULT_VERSION=dev docker compose up -d`.
 
 ## 2. Hook up your proxy
 
