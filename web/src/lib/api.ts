@@ -5,6 +5,10 @@ export type Info = {
   allowed_expiries: string[]
   default_expiry: string
   auth_required: boolean
+  /** the caller's address as the server sees it; IP-locked secrets are checked against this */
+  client_ip: string
+  /** most views a secret can allow */
+  max_views: number
 }
 
 /** Answer to storing a blob (POST /api/vault). */
@@ -16,7 +20,11 @@ export type Created = {
   size_bytes: number
   created_at: string
   expires_at: string
+  /** has a view limit: destroyed on its last view */
   burn: boolean
+  /** 0 when only the expiry limits it */
+  max_views: number
+  ip_locked: boolean
 }
 
 /** Public details of a secret, from GET /api/vault/{id}. Reading them never burns it. */
@@ -26,6 +34,27 @@ export type Meta = {
   burn: boolean
   passphrase: boolean
   expires_at: string
+  /** views before it is destroyed; 0 = no view limit */
+  views_left: number
+  ip_locked: boolean
+  /** false when the sender locked it to addresses this browser isn't on: opening would be refused */
+  ip_allowed: boolean
+  /** set only when ip_allowed is false: the address the server saw */
+  client_ip?: string
+}
+
+/** What a sender learns about their own secret, keyed by ID in fetchStats. */
+export type Stats = { views: number; max_views: number; gone: boolean }
+
+/** Refused because the secret is locked to other IP addresses (403); nothing was used up. */
+export class IpLockedError extends Error {
+  clientIp: string
+  constructor(clientIp: string) {
+    super(
+      `This secret can only be opened from other networks. You are connecting from ${clientIp || "an unknown address"}.`,
+    )
+    this.clientIp = clientIp
+  }
 }
 
 /** Error text from a JSON `{error}` body, else plain text, else the status. */
@@ -44,13 +73,24 @@ export async function fetchInfo(): Promise<Info> {
   return res.json()
 }
 
+export type CreateOpts = {
+  expiry: string
+  /** view limit, "" for none */
+  views: string
+  /** comma-separated IPs or CIDR ranges, "" for no lock */
+  ips: string
+  token: string
+}
+
 /** Store an encrypted blob. */
 export async function createSecret(
   blob: Uint8Array<ArrayBuffer>,
-  expiry: string,
-  token: string,
+  { expiry, views, ips, token }: CreateOpts,
 ): Promise<Created> {
-  const res = await fetch(`/api/vault?expiry=${encodeURIComponent(expiry)}`, {
+  const q = new URLSearchParams({ expiry })
+  if (views) q.set("views", views)
+  if (ips.trim()) q.set("ip", ips.trim())
+  const res = await fetch(`/api/vault?${q}`, {
     method: "POST",
     headers: { Accept: "application/json", ...(token ? { "X-Auth-Token": token } : {}) },
     body: new Blob([blob]),
@@ -71,12 +111,21 @@ export async function fetchMeta(id: string): Promise<Meta | number> {
 }
 
 /** Download the blob. A burn-after-reading secret is destroyed on the server by this call, so the caller
- *  must keep the bytes until decryption succeeds. Returns the HTTP status when it's gone (410) or unknown (404). */
-export async function openSecret(id: string): Promise<Uint8Array<ArrayBuffer> | number> {
+ *  must keep the bytes until decryption succeeds. Returns the HTTP status when it's gone (410) or unknown (404).
+ *  Throws IpLockedError when the secret is locked to other addresses. */
+export async function openSecret(
+  id: string,
+): Promise<{ blob: Uint8Array<ArrayBuffer>; destroyed: boolean } | number> {
   const res = await fetch(`/api/vault/${encodeURIComponent(id)}/open`, { method: "POST" })
   if (res.status === 404 || res.status === 410) return res.status
+  if (res.status === 403) {
+    const body = await res.json().catch(() => ({}))
+    throw new IpLockedError(body.client_ip ?? "")
+  }
   if (!res.ok) throw new Error(await errorText(res))
-  return new Uint8Array(await res.arrayBuffer())
+  // the server says whether this was the last view: another reader may have opened it since the page loaded
+  const destroyed = res.headers.get("X-Burn-Destroyed") === "true"
+  return { blob: new Uint8Array(await res.arrayBuffer()), destroyed }
 }
 
 /** Delete early with the token from the create response. Already gone (404/410) counts as success. */
@@ -94,4 +143,16 @@ export async function destroyByToken(token: string): Promise<boolean> {
   if (res.status === 404) return false
   if (!res.ok) throw new Error(await errorText(res))
   return true
+}
+
+/** View counts keyed by secret ID, for the secrets whose delete tokens we hold. A secret the server
+ *  no longer knows has no entry. */
+export async function fetchStats(tokens: string[]): Promise<Record<string, Stats>> {
+  const res = await fetch("/api/vault/stats", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ tokens }),
+  })
+  if (!res.ok) throw new Error(await errorText(res))
+  return res.json()
 }

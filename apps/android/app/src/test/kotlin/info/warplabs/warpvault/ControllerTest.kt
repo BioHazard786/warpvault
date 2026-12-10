@@ -16,17 +16,25 @@ private class MemoryStore : Store {
 private class FakeServer : VaultApi {
     var blob: ByteArray? = null
     var opens = 0
+    var sentIps = ""
+    /** what the server answers to meta: the lock it reports, before anything is opened */
+    var allowed = true
     override fun info() = Info("test", 1, listOf("burn"), "burn", false)
-    override fun create(blob: ByteArray, expiry: String, token: String): Created {
+    override fun create(blob: ByteArray, expiry: String, token: String, views: Int, ips: String): Created {
         this.blob = blob
-        return Created("abc", "del", "2099-01-01T00:00:00Z", "2099-01-02T00:00:00Z", true)
+        sentIps = ips
+        return Created("abc", "del", "2099-01-01T00:00:00Z", "2099-01-02T00:00:00Z", true, ipLocked = ips.isNotEmpty())
     }
-    override fun meta(id: String) = blob?.let { Meta(it.size.toLong(), true, Vault.needsPassphrase(it), "2099-01-02T00:00:00Z") } ?: throw GoneException(410)
-    override fun open(id: String): ByteArray {
+    override fun meta(id: String) = blob?.let {
+        Meta(it.size.toLong(), true, Vault.needsPassphrase(it), "2099-01-02T00:00:00Z", ipLocked = sentIps.isNotEmpty(), ipAllowed = allowed)
+    } ?: throw GoneException(410)
+    override fun open(id: String): Opened {
+        if (!allowed) throw IpLockedException("198.51.100.4")
         opens++
-        return blob?.also { blob = null } ?: throw GoneException(410)
+        return Opened(blob?.also { blob = null } ?: throw GoneException(410), destroyed = true)
     }
     override fun delete(id: String, deleteToken: String) { blob = null }
+    override fun stats(deleteTokens: List<String>) = deleteTokens.associate { "abc" to Stats(opens, 1, blob == null) }
 }
 
 class ControllerTest {
@@ -69,6 +77,7 @@ class ControllerTest {
         c.reveal(s)
         assertEquals("sk_live", assertNotNull(s.secret).text())
         assertEquals(1, server.opens)
+        assertTrue(s.destroyed)
     }
 
     @Test fun neverBurnsASecretTooBigToHold() {
@@ -78,6 +87,37 @@ class ControllerTest {
         c.reveal(s)
         assertNotNull(s.error)
         assertEquals(0, server.opens)
+    }
+
+    @Test fun ipLockIsSentAndARefusalUsesNothingUp() {
+        val c = controller()
+        c.draft = c.draft.copy(ips = "10.0.0.0/8")
+        val link = c.createProtected()
+        assertEquals("10.0.0.0/8", server.sentIps)
+        assertTrue(c.history.single().ipLocked)
+
+        // the meta answer was "allowed", but the lock refuses at open (say the phone switched networks)
+        c.openLink(link)
+        val s = assertNotNull(c.session)
+        server.allowed = false
+        s.passphrase = "right"
+        c.reveal(s)
+        assertFalse(assertNotNull(s.meta).ipAllowed)
+        assertEquals("198.51.100.4", s.meta?.clientIp)
+        assertNotNull(server.blob)
+        assertEquals(0, server.opens)
+    }
+
+    @Test fun receiptsFollowTheServer() {
+        val c = controller()
+        c.openLink(c.createProtected())
+        c.refreshStats()
+        assertEquals("not opened", info.warplabs.warpvault.ui.receipt(c.history.single(), c.stats))
+        val s = assertNotNull(c.session)
+        s.passphrase = "right"
+        c.reveal(s)
+        c.refreshStats()
+        assertEquals("burned", info.warplabs.warpvault.ui.receipt(c.history.single(), c.stats))
     }
 
     @Test fun deletingForgetsTheRecord() {

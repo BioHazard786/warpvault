@@ -5,6 +5,9 @@ export type HistoryRecord = {
   id: string
   shareUrl: string
   burn: boolean
+  /** view limit; 0 or missing (records from before view limits) = none, or 1 for burn */
+  maxViews?: number
+  ipLocked?: boolean
   createdAt: string
   expiresAt: string
   deleteToken: string

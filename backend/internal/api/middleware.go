@@ -2,13 +2,13 @@ package api
 
 import (
 	"crypto/subtle"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/BioHazard786/warpvault/backend/internal/config"
+	"github.com/BioHazard786/warpvault/backend/internal/util"
 	"golang.org/x/time/rate"
 )
 
@@ -108,7 +108,7 @@ func RateLimitMiddleware(limiter *IPRateLimiter, cfg *config.Config) func(next h
 				return
 			}
 
-			ip := ClientIP(r, cfg.TrustProxy)
+			ip := util.ClientIP(r, cfg.TrustedProxies)
 			l := limiter.getLimiter(ip)
 			if !l.Allow() {
 				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
@@ -147,25 +147,4 @@ func RequireAuthTokenMiddleware(cfg *config.Config) func(next http.Handler) http
 			next.ServeHTTP(w, r)
 		})
 	}
-}
-
-// ClientIP safely determines the real client IP address.
-func ClientIP(r *http.Request, trustProxy bool) string {
-	peerIP, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		peerIP = r.RemoteAddr
-	}
-
-	if !trustProxy {
-		return peerIP
-	}
-
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		return xri
-	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
-	}
-	return peerIP
 }

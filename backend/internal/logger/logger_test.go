@@ -20,7 +20,7 @@ func TestLoggerInit(t *testing.T) {
 
 func TestHTTPMiddleware(t *testing.T) {
 	l := Init("info", "json")
-	mw := HTTPMiddleware(l, false)
+	mw := HTTPMiddleware(l, nil)
 
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

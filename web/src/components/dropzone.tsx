@@ -9,20 +9,48 @@ import {
 import { Kbd } from "@/components/ui/kbd"
 import { toast } from "@/components/ui/toast"
 import { cn } from "@/lib/utils"
+import { readTree, zipFiles, type ZipEntry } from "@/lib/zip"
 import { IconArrowUp } from "@tabler/icons-react"
 import { useRef, useState } from "react"
 
-/** Dashed drop target; the whole thing is a <label> so it works with keyboard and screen readers too. */
+/** Dashed drop target; the whole thing is a <label> so it works with keyboard and screen readers too.
+ *  A secret holds one file, so several files or a folder arrive as one zip, built on this device. */
 export function Dropzone({
-  onFiles,
+  onFile,
   hints,
+  maxBytes,
 }: {
-  onFiles: (files: File[]) => void
+  onFile: (file: File) => void
   /** chips under the text, e.g. "up to 10 files" */
   hints: string[]
+  /** size limit, used to refuse absurdly large folders before reading them */
+  maxBytes: number
 }) {
   const [over, setOver] = useState(false)
+  const [zipping, setZipping] = useState(false)
   const depth = useRef(0)
+
+  /** files: plain dropped/picked files; folders: dropped directory entries. */
+  const take = async (files: File[], folders: FileSystemEntry[]) => {
+    if (files.length === 1 && !folders.length) return onFile(files[0])
+    const name = files.length === 0 && folders.length === 1 ? `${folders[0].name}.zip` : "files.zip"
+    const fail = (description: string) =>
+      toast.add({ type: "error", title: `Couldn't zip into ${name}`, description })
+    setZipping(true)
+    try {
+      const entries: ZipEntry[] = files.map((file) => ({ path: file.name, file }))
+      for (const dir of folders) entries.push(...(await readTree(dir)))
+      if (!entries.length) return fail("Nothing to zip: the folder is empty.")
+      // zipping happens in memory; past 10x the limit nothing real compresses enough to fit
+      if (entries.reduce((sum, e) => sum + e.file.size, 0) > maxBytes * 10)
+        return fail("That is far over the size limit.")
+      onFile(await zipFiles(entries, name))
+    } catch (e) {
+      fail((e as Error).message)
+    } finally {
+      setZipping(false)
+    }
+  }
   return (
     <label
       data-over={over || undefined}
@@ -44,17 +72,18 @@ export function Dropzone({
         e.preventDefault()
         depth.current = 0
         setOver(false)
-        const items = [...e.dataTransfer.items]
-        if (items.some((i) => i.webkitGetAsEntry?.()?.isDirectory)) {
-          toast.add({
-            type: "error",
-            title: "Folders aren't supported",
-            description: "Zip the folder first, then drop the zip.",
-          })
-          return
+        // entries must be read now: the browser empties the DataTransfer when this handler returns
+        const files: File[] = []
+        const folders: FileSystemEntry[] = []
+        for (const item of e.dataTransfer.items) {
+          const entry = item.webkitGetAsEntry?.()
+          if (entry?.isDirectory) folders.push(entry)
+          else {
+            const file = item.getAsFile()
+            if (file) files.push(file)
+          }
         }
-        const files = [...e.dataTransfer.files]
-        if (files.length) onFiles(files)
+        if (files.length || folders.length) void take(files, folders)
       }}
     >
       <Empty>
@@ -66,10 +95,15 @@ export function Dropzone({
             <IconArrowUp className="size-5" />
           </EmptyMedia>
           <EmptyTitle className="text-base">
-            {over ? "Release to encrypt" : "Drop a file to encrypt"}
+            {zipping
+              ? "Zipping…"
+              : over
+                ? "Release to encrypt"
+                : "Drop files or a folder to encrypt"}
           </EmptyTitle>
           <EmptyDescription>
-            or click to browse. It is encrypted in your browser before it leaves your device.
+            or click to browse. Several files or a folder become one zip. It is all encrypted in
+            your browser before it leaves your device.
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent className="flex-row justify-center font-mono text-xs text-muted-foreground">
@@ -80,11 +114,13 @@ export function Dropzone({
       </Empty>
       <input
         type="file"
+        multiple
         className="sr-only"
+        disabled={zipping}
         onChange={(e) => {
           const files = [...(e.target.files ?? [])]
           e.target.value = "" // allow picking the same file again later
-          if (files.length) onFiles(files)
+          if (files.length) void take(files, [])
         }}
       />
     </label>

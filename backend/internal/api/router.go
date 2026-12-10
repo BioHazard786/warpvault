@@ -20,6 +20,7 @@ import (
 	"github.com/BioHazard786/warpvault/backend/internal/gc"
 	"github.com/BioHazard786/warpvault/backend/internal/logger"
 	"github.com/BioHazard786/warpvault/backend/internal/storage"
+	"github.com/BioHazard786/warpvault/backend/internal/util"
 )
 
 // RouterConfig bundles all dependencies needed to configure the HTTP routing engine.
@@ -142,7 +143,7 @@ func NewRouter(rc *RouterConfig) http.Handler {
 	r.Use(chimw.RequestID)
 	r.Use(chimw.GetHead)
 	r.Use(securityHeaders)
-	r.Use(logger.HTTPMiddleware(rc.Logger, rc.Config.TrustProxy))
+	r.Use(logger.HTTPMiddleware(rc.Logger, rc.Config.TrustedProxies))
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
@@ -177,6 +178,7 @@ func NewRouter(rc *RouterConfig) http.Handler {
 
 	// 5. Vault API
 	r.With(authMw).Post("/api/vault", vaultHandler.HandleCreateSecret)
+	r.Post("/api/vault/stats", vaultHandler.HandleStats)
 	r.Get("/api/vault/{id}", vaultHandler.HandleGetMeta)
 	r.Post("/api/vault/{id}/open", vaultHandler.HandleOpenSecret)
 	r.Delete("/api/vault/{id}", deleteHandler.HandleAPIDelete)
@@ -205,6 +207,8 @@ func NewRouter(rc *RouterConfig) http.Handler {
 			"storage_used_bytes": dbUsage,
 			"disk_space":         diskSpace,
 			"purged_secrets":     rc.Cleaner.PurgedCount(),
+			"client_ip":          util.ClientIP(r, rc.Config.TrustedProxies), // what IP-locked secrets are checked against
+			"max_views":          maxViewLimit,
 		})
 	})
 

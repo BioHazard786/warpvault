@@ -29,6 +29,7 @@ import {
   IconKey,
   IconLock,
   IconLockOpen,
+  IconNetworkOff,
 } from "@tabler/icons-react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useMemo, useState } from "react"
@@ -46,6 +47,7 @@ function ViewPage() {
   const [gone, setGone] = useState<number>()
   const status = typeof meta === "number" ? meta : gone
   if (status) return <StatusView code={status} />
+  if ((meta as Meta).ip_allowed === false) return <Locked ip={(meta as Meta).client_ip} />
   return <Reveal id={id} meta={meta as Meta} onGone={setGone} />
 }
 
@@ -68,7 +70,10 @@ function Reveal({
   // a wrong key or passphrase can then be retried without asking the server again.
   const [blob, setBlob] = useState<Bytes>()
   const [secret, setSecret] = useState<Secret>()
+  const [destroyed, setDestroyed] = useState(false)
 
+  // the last view destroys it; before that a view-limited secret just loses one view
+  const lastView = meta.burn && meta.views_left <= 1
   const canReveal = !busy && key.trim() !== "" && (!meta.passphrase || passphrase !== "")
 
   async function reveal(e?: React.FormEvent) {
@@ -80,8 +85,9 @@ function Reveal({
       if (!data) {
         const res = await openSecret(id)
         if (typeof res === "number") return onGone(res)
-        data = res
-        setBlob(res)
+        data = res.blob
+        setBlob(res.blob)
+        setDestroyed(res.destroyed)
       }
       setSecret(await open(data, key.trim(), passphrase))
     } catch (err) {
@@ -97,13 +103,17 @@ function Reveal({
     }
   }
 
-  if (secret) return <Revealed secret={secret} burned={meta.burn} />
+  if (secret) return <Revealed secret={secret} burned={destroyed} />
 
   return (
     <>
-      {meta.burn ? (
+      {lastView ? (
         <Heading title="Someone sent you a secret that self-destructs.">
           Revealing it deletes it from the server. Copy what you need before you close the page.
+        </Heading>
+      ) : meta.burn ? (
+        <Heading title="Someone sent you a secret with a view limit.">
+          {`It can be opened ${meta.views_left} more times, then it is deleted from the server. This reveal uses one.`}
         </Heading>
       ) : (
         <Heading title="Someone shared a secret with you.">
@@ -111,12 +121,13 @@ function Reveal({
         </Heading>
       )}
       <Section
-        title={meta.burn ? "Burn after reading" : "Encrypted secret"}
+        title={lastView ? "Burn after reading" : meta.burn ? "View limit" : "Encrypted secret"}
         aside={
           <span className="flex items-center gap-1">
             {meta.burn && (
               <span className="flex items-center gap-1 text-destructive">
-                <IconFlame className="size-3.5" /> single use
+                <IconFlame className="size-3.5" />{" "}
+                {lastView ? "single use" : `${meta.views_left} views left`}
               </span>
             )}
             <span>{formatBytes(meta.size_bytes)}</span>
@@ -170,7 +181,7 @@ function Reveal({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="submit"
-              variant={meta.burn ? "destructive" : "default"}
+              variant={lastView ? "destructive" : "default"}
               disabled={!canReveal}
             >
               {busy ? (
@@ -178,7 +189,7 @@ function Reveal({
               ) : (
                 <IconLockOpen data-icon="inline-start" />
               )}
-              {busy ? "Decrypting…" : meta.burn && !blob ? "Reveal & destroy" : "Reveal"}
+              {busy ? "Decrypting…" : lastView && !blob ? "Reveal & destroy" : "Reveal"}
             </Button>
             <a href="/" className={buttonVariants({ variant: "outline" })}>
               <IconArrowLeft data-icon="inline-start" /> Back to home
@@ -186,6 +197,42 @@ function Reveal({
           </div>
         </form>
       </Section>
+    </>
+  )
+}
+
+/** The sender locked the secret to other addresses. Shown instead of the Reveal form: opening would be
+ *  refused anyway, and nothing has been used up. */
+function Locked({ ip }: { ip?: string }) {
+  return (
+    <>
+      <Heading title="This secret is locked to another network.">
+        The sender only allowed certain IP addresses to open it, and you're not on one of them.
+        Nothing was opened or used up.
+      </Heading>
+      <Section
+        title="Network lock"
+        aside={
+          <span className="flex items-center gap-1">
+            <IconNetworkOff className="size-3.5" /> refused
+          </span>
+        }
+      >
+        <p className="text-sm text-muted-foreground">
+          {ip ? (
+            <>
+              You're connecting from <span className="font-mono text-foreground">{ip}</span>.{" "}
+            </>
+          ) : null}
+          Open the link from the network the sender expects (office, VPN), or ask them to add your
+          address and send a new link.
+        </p>
+      </Section>
+      <div>
+        <a href="/" className={buttonVariants({ variant: "outline" })}>
+          <IconArrowLeft data-icon="inline-start" /> Back to home
+        </a>
+      </div>
     </>
   )
 }

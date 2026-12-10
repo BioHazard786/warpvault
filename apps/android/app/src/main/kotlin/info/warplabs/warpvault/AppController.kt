@@ -48,6 +48,10 @@ data class Draft(
     val text: String = "",
     val file: PickedFile? = null,
     val expiry: String = "",
+    /** view limit within [expiry]; 0 = none. Ignored for burn, which is one view. */
+    val views: Int = 0,
+    /** comma-separated IPs or CIDR ranges allowed to open it; blank = no lock */
+    val ips: String = "",
     val passphrase: String = "",
 )
 
@@ -66,6 +70,9 @@ class OpenSession(val link: Link) {
     /** The downloaded ciphertext, kept so a wrong passphrase can be retried without the server. */
     var blob by mutableStateOf<ByteArray?>(null)
     var secret by mutableStateOf<Secret?>(null)
+
+    /** The open took the last view: the server no longer has it. */
+    var destroyed by mutableStateOf(false)
 
     /** Dropping this session would lose a secret the server no longer has (or is deleting right now). */
     val atRisk get() = meta?.burn == true && (busy || blob != null || secret != null)
@@ -104,6 +111,10 @@ class AppController(
     var pendingLink by mutableStateOf<Link?>(null)
         private set
     var requestedTab by mutableStateOf<Tab?>(null)
+
+    /** Read receipts by secret id, refreshed each time the history sheet opens. Null until loaded. */
+    var stats by mutableStateOf<Map<String, Stats>?>(null)
+        private set
 
     /** Ids being deleted, and why the last delete of an id failed. */
     val deleting = mutableStateMapOf<String, Boolean>()
@@ -201,12 +212,13 @@ class AppController(
                 }
                 val key = Vault.newKey()
                 val blob = withContext(compute) { Vault.seal(secret, key, d.passphrase) }
-                val made = withContext(io) { api(url).create(blob, d.expiry, token) }
+                val views = if (d.expiry == "burn") 0 else d.views
+                val made = withContext(io) { api(url).create(blob, d.expiry, token, views, d.ips) }
                 val link = "$url/v/${made.id}#$key"
-                val record = HistoryRecord(made.id, link, made.burn, made.createdAt, made.expiresAt, made.deleteToken)
+                val record = HistoryRecord(made.id, link, made.burn, made.createdAt, made.expiresAt, made.deleteToken, made.maxViews, made.ipLocked)
                 result = ShareResult(link, record, d.passphrase.isNotEmpty())
                 // back to an empty text box: a File draft with no file in it could not be sent
-                if (draft == d) draft = Draft(expiry = d.expiry)
+                if (draft == d) draft = Draft(expiry = d.expiry, views = d.views, ips = d.ips)
                 loaded.join()
                 setHistory((listOf(record) + history.filter { it.id != record.id }).take(MAX_HISTORY))
             } catch (e: CancellationException) {
@@ -227,6 +239,20 @@ class AppController(
         history = list
         // history is a convenience: a full disk must not turn a successful create or delete into an error
         runCatching { store.saveHistory(encodeHistory(list)) }
+    }
+
+    /** Fetches read receipts for the history, one request per server the links point at. */
+    fun refreshStats() {
+        val byServer = history.filter { it.deleteToken.isNotEmpty() }.groupBy { parseLink(it.shareUrl)?.server }
+        scope.launch {
+            val all = mutableMapOf<String, Stats>()
+            for ((url, records) in byServer) {
+                if (url == null) continue
+                // receipts are a nicety: a server that fails (or predates them) just shows none
+                runCatching { withContext(io) { api(url).stats(records.map { it.deleteToken }) } }.getOrNull()?.let(all::putAll)
+            }
+            stats = all
+        }
     }
 
     fun clearHistory() { scope.launch { setHistory(emptyList()) } }
@@ -316,11 +342,16 @@ class AppController(
         val passphrase = s.passphrase
         scope.launch {
             try {
-                val blob = s.blob ?: withContext(io) { api(s.link.server).open(s.link.id) }.also { s.blob = it }
+                val blob = s.blob ?: withContext(io) { api(s.link.server).open(s.link.id) }.let {
+                    s.destroyed = it.destroyed
+                    it.blob.also { b -> s.blob = b }
+                }
                 s.secret = withContext(compute) { Vault.open(blob, key, passphrase) }
                 s.blob = null
             } catch (e: GoneException) {
                 s.gone = e.status
+            } catch (e: IpLockedException) {
+                s.meta = meta.copy(ipAllowed = false, clientIp = e.clientIp)
             } catch (e: VaultException) {
                 // with a passphrase set, a failed decrypt is the passphrase: don't drag the link's key into it
                 s.badKey = e.code == VaultException.Code.BadKey || e.code == VaultException.Code.Decrypt && !meta.passphrase

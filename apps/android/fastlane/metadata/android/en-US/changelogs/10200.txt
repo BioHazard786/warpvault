@@ -1,0 +1,4 @@
+v1.2.0
+ - View limits: let a secret be opened up to 10 times, then it is shredded
+ - Network lock: only chosen IP addresses or ranges can open a secret
+ - History shows whether your secrets were opened yet

@@ -16,7 +16,6 @@ import {
   InputGroupText,
   InputGroupTextarea,
 } from "@/components/ui/input-group"
-import { Input } from "@/components/ui/input"
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
@@ -32,6 +31,7 @@ import {
   IconFlame,
   IconLock,
   IconLockPlus,
+  IconNetwork,
   IconPlus,
   IconShieldLock,
   IconTrash,
@@ -57,18 +57,31 @@ function CreatePage() {
   const [expiry, setExpiry] = useState(
     expiries.includes(info.default_expiry) ? info.default_expiry : (expiries[0] ?? "burn"),
   )
+  const [views, setViews] = useState("") // "" = no view limit
+  const [ips, setIps] = useState("")
   const [passphrase, setPassphrase] = useState("")
   const [showPass, setShowPass] = useState(false)
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "")
+  const [showToken, setShowToken] = useState(false)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Result>()
 
   const textBytes = new TextEncoder().encode(text).length
   const tooBig = mode === "text" && sealedSize({ name: "", data: { length: textBytes } }) > maxBytes
 
-  const onFiles = (files: File[]) => {
-    const f = files[0]
-    if (!f) return
+  const viewChoices = ["1", "3", "5", "10"].filter((v) => +v <= (info.max_views ?? 100))
+  const burn = expiry === "burn"
+
+  const addMyIp = () => {
+    const list = ips
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (info.client_ip && !list.includes(info.client_ip))
+      setIps([...list, info.client_ip].join(", "))
+  }
+
+  const onFile = (f: File) => {
     const size = sealedSize({ name: f.name, data: { length: f.size } })
     if (size > maxBytes) {
       toast.add({
@@ -104,12 +117,14 @@ function CreatePage() {
           : { kind: "file", name: file!.name, data: new Uint8Array(await file!.arrayBuffer()) }
       const key = newKey()
       const blob = await seal(secret, key, passphrase)
-      const created = await createSecret(blob, expiry, token)
+      const created = await createSecret(blob, { expiry, views: burn ? "" : views, ips, token })
       const link = `${location.origin}/v/${created.id}#${key}`
       addHistory({
         id: created.id,
         shareUrl: link,
         burn: created.burn,
+        maxViews: created.max_views,
+        ipLocked: created.ip_locked,
         createdAt: created.created_at,
         expiresAt: created.expires_at,
         deleteToken: created.delete_token,
@@ -223,8 +238,9 @@ function CreatePage() {
               />
             ) : (
               <Dropzone
-                onFiles={onFiles}
-                hints={[`up to ${info.max_secret_size_mb} MB`, "one file"]}
+                onFile={onFile}
+                maxBytes={maxBytes}
+                hints={[`up to ${info.max_secret_size_mb} MB`, "files & folders zipped"]}
               />
             )}
           </Section>
@@ -259,10 +275,69 @@ function CreatePage() {
               </ToggleGroup>
             }
           >
+            {!burn && (
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono text-xs tracking-wider text-muted-foreground uppercase">
+                  Views
+                </span>
+                <ToggleGroup
+                  variant="outline"
+                  size="sm"
+                  spacing={0}
+                  value={[views || "none"]}
+                  onValueChange={(v) => setViews(!v[0] || v[0] === "none" ? "" : v[0])}
+                  aria-label="How many times it can be opened"
+                >
+                  <ToggleGroupItem value="none" className="font-mono text-xs" title="No view limit">
+                    ∞
+                  </ToggleGroupItem>
+                  {viewChoices.map((v) => (
+                    <ToggleGroupItem key={v} value={v} className="font-mono text-xs">
+                      {v}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              </div>
+            )}
             <p className="text-sm text-muted-foreground">
-              {expiry === "burn"
+              {burn
                 ? "Destroyed the first time it is opened. If nobody opens it, it still expires after 72 hours."
-                : `Destroyed ${expiry} from now, however often it is opened.`}
+                : views
+                  ? `Destroyed after ${views === "1" ? "one view" : `${views} views`} or ${expiry} from now, whichever comes first.`
+                  : `Destroyed ${expiry} from now, however often it is opened.`}
+            </p>
+          </Section>
+
+          <Section title="Network lock" aside="optional">
+            <InputGroup>
+              <InputGroupAddon>
+                <IconNetwork />
+              </InputGroupAddon>
+              <InputGroupInput
+                placeholder="Only opens from, e.g. 203.0.113.7, 10.0.0.0/8"
+                aria-label="IP addresses or ranges allowed to open it"
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                value={ips}
+                onChange={(e) => setIps(e.target.value)}
+              />
+              {info.client_ip && (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton
+                    size="xs"
+                    title={`Add your address, ${info.client_ip}`}
+                    onClick={addMyIp}
+                  >
+                    My IP
+                  </InputGroupButton>
+                </InputGroupAddon>
+              )}
+            </InputGroup>
+            <p className="text-xs text-muted-foreground">
+              IP addresses or ranges, comma-separated. Anyone else is refused before anything is
+              used up. The server enforces it, on top of the encryption, and never shows the list to
+              the recipient.
             </p>
           </Section>
 
@@ -296,16 +371,28 @@ function CreatePage() {
 
           {info.auth_required && (
             <Section title="Upload token">
-              <Input
-                type="password"
-                placeholder="This server requires one to create secrets"
-                aria-label="Upload token"
-                value={token}
-                onChange={(e) => {
-                  setToken(e.target.value)
-                  localStorage.setItem(TOKEN_KEY, e.target.value)
-                }}
-              />
+              <InputGroup>
+                <InputGroupInput
+                  type={showToken ? "text" : "password"}
+                  placeholder="This server requires one to create secrets"
+                  aria-label="Upload token"
+                  autoComplete="off"
+                  value={token}
+                  onChange={(e) => {
+                    setToken(e.target.value)
+                    localStorage.setItem(TOKEN_KEY, e.target.value)
+                  }}
+                />
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton
+                    size="icon-xs"
+                    aria-label={showToken ? "Hide token" : "Show token"}
+                    onClick={() => setShowToken((v) => !v)}
+                  >
+                    {showToken ? <IconEyeOff /> : <IconEye />}
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
             </Section>
           )}
 
@@ -350,7 +437,11 @@ function ResultView({ result, onReset }: { result: Result; onReset: () => void }
     <Section
       title={gone ? "Destroyed" : "Share"}
       aside={
-        created.burn ? "single use" : `expires ${new Date(created.expires_at).toLocaleString()}`
+        created.burn
+          ? created.max_views > 1
+            ? `${created.max_views} views`
+            : "single use"
+          : `expires ${new Date(created.expires_at).toLocaleString()}`
       }
     >
       <Card>
@@ -389,7 +480,13 @@ function ResultView({ result, onReset }: { result: Result; onReset: () => void }
                 ? "Nothing readable was ever on the server, and now nothing is."
                 : `Everything after the # stays on your device: without it the link is useless, even to us. ${
                     passphrase ? "Send the passphrase over a different channel. " : ""
-                  }${created.burn ? "It is destroyed the first time it is opened." : ""}`}
+                  }${
+                    created.burn
+                      ? created.max_views > 1
+                        ? `It is destroyed after ${created.max_views} views. `
+                        : "It is destroyed the first time it is opened. "
+                      : ""
+                  }${created.ip_locked ? "It only opens from the addresses you listed." : ""}`}
             </MarkerContent>
           </Marker>
         </CardFooter>
@@ -436,7 +533,7 @@ function Terminal() {
     },
     send: {
       cmd: `echo "sk_live_999" | warpvault`,
-      hint: `Encrypts locally and prints a link. Add -e 24h to keep it instead of burning, -p for a passphrase, or -f <file> to send a file. Not installed from this page? Run: warpvault config set server ${origin}`,
+      hint: `Encrypts locally and prints a link. Add -e 24h to keep it instead of burning, --views 3 to allow three reads, --ip me to lock it to your network, -p for a passphrase, or -f <file or folder> to send files. Not installed from this page? Run: warpvault config set server ${origin}`,
     },
     get: {
       cmd: `warpvault get "${origin}/v/a8X2mP9z#KEY"`,

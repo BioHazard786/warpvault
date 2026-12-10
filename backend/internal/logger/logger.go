@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +14,8 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/lmittmann/tint"
 	"github.com/mattn/go-isatty"
+
+	"github.com/BioHazard786/warpvault/backend/internal/util"
 )
 
 // Init initializes and sets the global default slog logger based on level and format.
@@ -75,7 +77,7 @@ func isFrontendAsset(path string) bool {
 }
 
 // HTTPMiddleware creates a structured HTTP request logging middleware using slog.
-func HTTPMiddleware(l *slog.Logger, trustProxy bool) func(next http.Handler) http.Handler {
+func HTTPMiddleware(l *slog.Logger, trusted []netip.Prefix) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isFrontendAsset(r.URL.Path) {
@@ -94,17 +96,7 @@ func HTTPMiddleware(l *slog.Logger, trustProxy bool) func(next http.Handler) htt
 				status = http.StatusOK
 			}
 
-			clientIP := r.RemoteAddr
-			if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-				clientIP = host
-			}
-			if trustProxy { // only believe forwarding headers from a proxy we were told to trust
-				if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-					clientIP = xri
-				} else if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-					clientIP = strings.TrimSpace(strings.Split(xff, ",")[0])
-				}
-			}
+			clientIP := util.ClientIP(r, trusted)
 
 			reqID := middleware.GetReqID(r.Context())
 			path := r.URL.Path

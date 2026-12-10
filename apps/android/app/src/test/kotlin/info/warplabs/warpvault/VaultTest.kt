@@ -121,4 +121,13 @@ class HistoryTest {
         assertEquals(emptyList(), parseHistory("not json", now))
         assertEquals(emptyList(), parseHistory("""[1,{"id":""}]""", now))
     }
+
+    @Test fun viewLimitsAndLocksRoundTripAndOldRecordsGetDefaults() {
+        val now = Instant.parse("2026-01-01T00:00:00Z")
+        val rec = HistoryRecord("a", "https://x/v/a#k", true, "2026-01-01T00:00:00Z", "2099-01-01T00:00:00Z", "t", maxViews = 3, ipLocked = true)
+        assertEquals(listOf(rec), parseHistory(encodeHistory(listOf(rec)), now))
+        val old = parseHistory("""[{"id":"b","shareUrl":"https://x/v/b#k","burn":true,"expiresAt":"2099-01-01T00:00:00Z"}]""", now).single()
+        assertEquals(1, old.maxViews)
+        assertFalse(old.ipLocked)
+    }
 }

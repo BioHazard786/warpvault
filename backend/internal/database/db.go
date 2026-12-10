@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,10 +23,15 @@ type SecretRecord struct {
 	UploaderIP    string     `json:"uploader_ip"`
 	IsBurnOnRead  bool       `json:"is_burn_on_read"`
 	DownloadCount int        `json:"download_count"`
+	MaxViews      int        `json:"max_views"`   // view limit of a burn secret (1 = classic burn); 0 = unlimited
+	AllowedIPs    string     `json:"allowed_ips"` // canonical CIDR list (util.ParseAllowedIPs); empty = no lock
 	CreatedAt     time.Time  `json:"created_at"`
 	ExpiresAt     time.Time  `json:"expires_at"`
 	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
 }
+
+const secretColumns = `id, size_bytes, storage_path, delete_token, uploader_ip,
+	is_burn_on_read, download_count, created_at, expires_at, deleted_at, max_views, allowed_ips`
 
 // DB encapsulates the SQLite database connection and operations.
 type DB struct {
@@ -90,17 +96,41 @@ func (db *DB) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_secrets_expires_at ON secrets(expires_at) WHERE deleted_at IS NULL;
 	CREATE INDEX IF NOT EXISTS idx_secrets_gc ON secrets(deleted_at) WHERE storage_path != '';
 	`
-	_, err := db.db.Exec(query)
+	if _, err := db.db.Exec(query); err != nil {
+		return err
+	}
+	// Columns added after the first release.
+	if err := db.addColumn("max_views", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := db.addColumn("allowed_ips", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	// Burn secrets from before view limits allow one view. Runs every start, so an interrupted upgrade heals.
+	_, err := db.db.Exec(`UPDATE secrets SET max_views = 1 WHERE is_burn_on_read = 1 AND max_views = 0`)
+	return err
+}
+
+// addColumn adds a column to secrets unless it already exists.
+func (db *DB) addColumn(name, def string) error {
+	var has int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('secrets') WHERE name = ?`, name).Scan(&has); err != nil || has > 0 {
+		return err
+	}
+	_, err := db.db.Exec(`ALTER TABLE secrets ADD COLUMN ` + name + ` ` + def)
 	return err
 }
 
 // InsertSecret stores secret metadata in the database.
 func (db *DB) InsertSecret(ctx context.Context, s *SecretRecord) error {
+	if s.IsBurnOnRead && s.MaxViews == 0 {
+		s.MaxViews = 1
+	}
 	query := `
 	INSERT INTO secrets (
 		id, size_bytes, storage_path, delete_token, uploader_ip,
-		is_burn_on_read, download_count, created_at, expires_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		is_burn_on_read, download_count, created_at, expires_at, max_views, allowed_ips
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	_, err := db.db.ExecContext(ctx, query,
 		s.ID,
@@ -112,6 +142,8 @@ func (db *DB) InsertSecret(ctx context.Context, s *SecretRecord) error {
 		s.DownloadCount,
 		s.CreatedAt.UTC(),
 		s.ExpiresAt.UTC(),
+		s.MaxViews,
+		s.AllowedIPs,
 	)
 	if err == nil {
 		db.invalidateUsageCache()
@@ -122,8 +154,7 @@ func (db *DB) InsertSecret(ctx context.Context, s *SecretRecord) error {
 // GetSecret retrieves an active secret by its ID.
 func (db *DB) GetSecret(ctx context.Context, id string) (*SecretRecord, error) {
 	query := `
-	SELECT id, size_bytes, storage_path, delete_token, uploader_ip,
-	       is_burn_on_read, download_count, created_at, expires_at, deleted_at
+	SELECT ` + secretColumns + `
 	FROM secrets
 	WHERE id = ? AND deleted_at IS NULL
 	`
@@ -134,8 +165,7 @@ func (db *DB) GetSecret(ctx context.Context, id string) (*SecretRecord, error) {
 // GetSecretByDeleteToken finds a secret by its unique deletion secret token.
 func (db *DB) GetSecretByDeleteToken(ctx context.Context, token string) (*SecretRecord, error) {
 	query := `
-	SELECT id, size_bytes, storage_path, delete_token, uploader_ip,
-	       is_burn_on_read, download_count, created_at, expires_at, deleted_at
+	SELECT ` + secretColumns + `
 	FROM secrets
 	WHERE delete_token = ? AND deleted_at IS NULL
 	`
@@ -143,21 +173,19 @@ func (db *DB) GetSecretByDeleteToken(ctx context.Context, token string) (*Secret
 	return scanSecretRecord(row)
 }
 
-// AtomicClaimBurnSecret performs a race-condition-proof claim on a one-time burn-after-reading secret.
-// If the secret is burn-on-read and has never been retrieved, it atomically marks it as downloaded
-// and sets deleted_at to current timestamp, returning the secret record.
-// If it was already downloaded, deleted, or does not exist, returns sql.ErrNoRows.
+// AtomicClaimBurnSecret takes one of a burn secret's views in a single race-free statement. The claim
+// that uses the last view also sets deleted_at, so a non-nil DeletedAt tells the caller to shred it.
+// If no views are left, or the secret does not exist, returns sql.ErrNoRows.
 func (db *DB) AtomicClaimBurnSecret(ctx context.Context, id string) (*SecretRecord, error) {
 	query := `
 	UPDATE secrets
 	SET download_count = download_count + 1,
-	    deleted_at = CURRENT_TIMESTAMP
+	    deleted_at = CASE WHEN download_count + 1 >= max_views THEN CURRENT_TIMESTAMP END
 	WHERE id = ?
 	  AND is_burn_on_read = 1
-	  AND download_count = 0
+	  AND download_count < max_views
 	  AND deleted_at IS NULL
-	RETURNING id, size_bytes, storage_path, delete_token, uploader_ip,
-	          is_burn_on_read, download_count, created_at, expires_at, deleted_at
+	RETURNING ` + secretColumns + `
 	`
 	row := db.db.QueryRowContext(ctx, query, id)
 	return scanSecretRecord(row)
@@ -185,14 +213,49 @@ func (db *DB) IncrementDownloadCount(ctx context.Context, id string) error {
 	return err
 }
 
+// SecretStats is what the sender's history shows: how often a secret was opened and whether it is gone.
+type SecretStats struct {
+	Views    int  `json:"views"`
+	MaxViews int  `json:"max_views"`
+	Gone     bool `json:"gone"`
+}
+
+// GetStatsByDeleteTokens returns stats keyed by secret ID for the secrets whose delete tokens the
+// caller holds. A secret the GC already removed is simply missing from the map.
+func (db *DB) GetStatsByDeleteTokens(ctx context.Context, tokens []string) (map[string]SecretStats, error) {
+	stats := map[string]SecretStats{}
+	if len(tokens) == 0 {
+		return stats, nil
+	}
+	args := make([]any, len(tokens))
+	for i, t := range tokens {
+		args[i] = t
+	}
+	query := `SELECT id, download_count, max_views, deleted_at IS NOT NULL OR expires_at <= CURRENT_TIMESTAMP
+	          FROM secrets WHERE delete_token IN (?` + strings.Repeat(",?", len(tokens)-1) + `)`
+	rows, err := db.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var st SecretStats
+		if err := rows.Scan(&id, &st.Views, &st.MaxViews, &st.Gone); err != nil {
+			return nil, err
+		}
+		stats[id] = st
+	}
+	return stats, rows.Err()
+}
+
 // SoftDeleteByToken marks a secret as deleted using its delete token and returns its storage path.
 func (db *DB) SoftDeleteByToken(ctx context.Context, token string) (*SecretRecord, error) {
 	query := `
 	UPDATE secrets
 	SET deleted_at = CURRENT_TIMESTAMP
 	WHERE delete_token = ? AND deleted_at IS NULL
-	RETURNING id, size_bytes, storage_path, delete_token, uploader_ip,
-	          is_burn_on_read, download_count, created_at, expires_at, deleted_at
+	RETURNING ` + secretColumns + `
 	`
 	row := db.db.QueryRowContext(ctx, query, token)
 	return scanSecretRecord(row)
@@ -221,8 +284,7 @@ func (db *DB) GetExpiredSecrets(ctx context.Context, limit int) ([]*SecretRecord
 		limit = 100
 	}
 	query := `
-	SELECT id, size_bytes, storage_path, delete_token, uploader_ip,
-	       is_burn_on_read, download_count, created_at, expires_at, deleted_at
+	SELECT ` + secretColumns + `
 	FROM secrets
 	WHERE expires_at <= CURRENT_TIMESTAMP
 	   OR (deleted_at IS NOT NULL AND storage_path != '')
@@ -236,29 +298,9 @@ func (db *DB) GetExpiredSecrets(ctx context.Context, limit int) ([]*SecretRecord
 
 	var records []*SecretRecord
 	for rows.Next() {
-		s := &SecretRecord{}
-		var deletedAt sql.NullTime
-		var createdAt, expiresAt time.Time
-
-		err := rows.Scan(
-			&s.ID,
-			&s.SizeBytes,
-			&s.StoragePath,
-			&s.DeleteToken,
-			&s.UploaderIP,
-			&s.IsBurnOnRead,
-			&s.DownloadCount,
-			&createdAt,
-			&expiresAt,
-			&deletedAt,
-		)
+		s, err := scanSecretRecord(rows)
 		if err != nil {
 			return nil, err
-		}
-		s.CreatedAt = createdAt
-		s.ExpiresAt = expiresAt
-		if deletedAt.Valid {
-			s.DeletedAt = &deletedAt.Time
 		}
 		records = append(records, s)
 	}
@@ -339,6 +381,8 @@ func scanSecretRecord(s scannable) (*SecretRecord, error) {
 		&createdAt,
 		&expiresAt,
 		&deletedAt,
+		&rec.MaxViews,
+		&rec.AllowedIPs,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

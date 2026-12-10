@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,18 @@ var (
 	ErrBurned   = errors.New("secret was already read or destroyed")
 	ErrBadLink  = errors.New("invalid warpvault link")
 )
+
+// IPLockedError means the sender locked the secret to other IP addresses. Nothing was used up.
+type IPLockedError struct{ ClientIP string }
+
+func (e *IPLockedError) Error() string {
+	ip := e.ClientIP
+	if ip == "" {
+		ip = "an unknown address"
+	}
+	return "this secret only opens from other IP addresses; you are connecting from " + ip +
+		". Try from the network the sender expects, or ask them to add your address"
+}
 
 // Client provides programmatic access to a Warpvault server.
 type Client struct {
@@ -47,7 +60,16 @@ type CreateResult struct {
 	SizeBytes   int64     `json:"size_bytes"`
 	CreatedAt   time.Time `json:"created_at"`
 	ExpiresAt   time.Time `json:"expires_at"`
-	Burn        bool      `json:"burn"`
+	Burn        bool      `json:"burn"`      // has a view limit; destroyed on its last view
+	MaxViews    int       `json:"max_views"` // 0 when only the expiry limits it
+	IPLocked    bool      `json:"ip_locked"`
+}
+
+// CreateOptions are the limits a sender can put on a secret.
+type CreateOptions struct {
+	Expiry string   // "burn" or one of the server's allowed durations
+	Views  int      // view limit; 0 = none
+	IPs    []string // addresses or CIDR ranges allowed to open it; empty = anyone with the link
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
@@ -89,6 +111,7 @@ type Info struct {
 	Service      string `json:"service"`
 	Version      string `json:"version"`
 	AuthRequired bool   `json:"auth_required"`
+	ClientIP     string `json:"client_ip"` // this machine's address as the server sees it
 }
 
 // Info fetches the server's description and checks that it really is a Warpvault server.
@@ -108,11 +131,21 @@ func (c *Client) Info(ctx context.Context) (*Info, error) {
 	return &info, nil
 }
 
-// Create uploads an encrypted blob. expiry is "burn" or one of the server's allowed durations.
-func (c *Client) Create(ctx context.Context, blob []byte, expiry string) (*CreateResult, error) {
+// Create uploads an encrypted blob.
+func (c *Client) Create(ctx context.Context, blob []byte, opts CreateOptions) (*CreateResult, error) {
+	q := url.Values{}
+	if opts.Expiry != "" {
+		q.Set("expiry", opts.Expiry)
+	}
+	if opts.Views > 0 {
+		q.Set("views", strconv.Itoa(opts.Views))
+	}
+	if len(opts.IPs) > 0 {
+		q.Set("ip", strings.Join(opts.IPs, ","))
+	}
 	path := "/api/vault"
-	if expiry != "" {
-		path += "?expiry=" + url.QueryEscape(expiry)
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
 	resp, err := c.do(ctx, http.MethodPost, path, blob)
 	if err != nil {
@@ -147,8 +180,37 @@ func (c *Client) Open(ctx context.Context, id string) ([]byte, error) {
 		return nil, ErrNotFound
 	case http.StatusGone:
 		return nil, ErrBurned
+	case http.StatusForbidden:
+		var body struct {
+			IPLocked bool   `json:"ip_locked"`
+			ClientIP string `json:"client_ip"`
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if json.Unmarshal(b, &body) == nil && body.IPLocked {
+			return nil, &IPLockedError{ClientIP: body.ClientIP}
+		}
+		return nil, fmt.Errorf("server error (403): %s", strings.TrimSpace(string(b)))
 	}
 	return nil, serverError(resp)
+}
+
+// Delete destroys a secret early with the delete token from Create. Already gone counts as success.
+func (c *Client) Delete(ctx context.Context, id, deleteToken string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.BaseURL+"/api/vault/"+url.PathEscape(id), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Delete-Token", deleteToken)
+	req.Header.Set("User-Agent", "warpvault-cli/"+version.Version)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("cannot reach %s: %w", c.BaseURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusGone {
+		return serverError(resp)
+	}
+	return nil
 }
 
 // ParseLink splits a share link into server base URL, secret id and key.

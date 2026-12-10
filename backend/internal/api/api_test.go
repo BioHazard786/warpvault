@@ -387,3 +387,123 @@ func TestAssetLinks(t *testing.T) {
 		t.Fatalf("got %d %s", rec.Code, body)
 	}
 }
+
+// openFrom opens a secret as a client at the given address (httptest defaults to 192.0.2.1).
+func openFrom(router http.Handler, id, remote string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/api/vault/"+id+"/open", nil)
+	req.RemoteAddr = remote + ":4000"
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestIPLockRefusesWithoutBurning(t *testing.T) {
+	router, _, _, cleanup := setupTestRouter(t, "")
+	defer cleanup()
+
+	payload := blob(12)
+	resp, code := create(t, router, "?expiry=burn&ip=10.0.0.0/8,2001:db8::1", payload)
+	if code != http.StatusCreated || !resp.IPLocked || resp.MaxViews != 1 {
+		t.Fatalf("create: %d %+v", code, resp)
+	}
+
+	// Meta tells a stranger they're locked out, without revealing the allowlist.
+	meta := do(router, "GET", "/api/vault/"+resp.ID, nil)
+	if body := meta.Body.String(); !strings.Contains(body, `"ip_locked":true`) || !strings.Contains(body, `"ip_allowed":false`) || strings.Contains(body, "10.0.0.0") {
+		t.Fatalf("meta: %s", body)
+	}
+
+	for i := 0; i < 3; i++ { // refused opens must not use up the single view
+		rec := openFrom(router, resp.ID, "203.0.113.9")
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"client_ip":"203.0.113.9"`) {
+			t.Fatalf("stranger open %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := openFrom(router, resp.ID, "10.4.5.6"); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), payload) {
+		t.Fatalf("allowed open: %d", rec.Code)
+	}
+	if rec := openFrom(router, resp.ID, "10.4.5.6"); rec.Code != http.StatusGone {
+		t.Fatalf("second open: %d", rec.Code)
+	}
+
+	resp6, _ := create(t, router, "?expiry=1h&ip=2001:db8::1", blob(5))
+	if rec := openFrom(router, resp6.ID, "[2001:db8::1]"); rec.Code != http.StatusOK {
+		t.Fatalf("IPv6 open: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestIPLockRejectsBadInput(t *testing.T) {
+	router, _, _, cleanup := setupTestRouter(t, "")
+	defer cleanup()
+	for _, q := range []string{"?ip=not-an-ip", "?ip=10.0.0.0/99", "?views=0", "?views=101", "?views=abc"} {
+		if _, code := create(t, router, q, blob(5)); code != http.StatusBadRequest {
+			t.Errorf("%s: expected 400, got %d", q, code)
+		}
+	}
+}
+
+func TestViewLimitAndStats(t *testing.T) {
+	router, _, _, cleanup := setupTestRouter(t, "")
+	defer cleanup()
+
+	resp, code := create(t, router, "?expiry=1h&views=2", blob(8))
+	if code != http.StatusCreated || !resp.Burn || resp.MaxViews != 2 {
+		t.Fatalf("create: %d %+v", code, resp)
+	}
+	if body := do(router, "GET", "/api/vault/"+resp.ID, nil).Body.String(); !strings.Contains(body, `"views_left":2`) {
+		t.Fatalf("meta: %s", body)
+	}
+	first := do(router, "POST", "/api/vault/"+resp.ID+"/open", nil)
+	if first.Code != http.StatusOK || first.Header().Get("X-Burn-Destroyed") != "" {
+		t.Fatalf("first open: %d burned=%q", first.Code, first.Header().Get("X-Burn-Destroyed"))
+	}
+	if body := do(router, "GET", "/api/vault/"+resp.ID, nil).Body.String(); !strings.Contains(body, `"views_left":1`) {
+		t.Fatalf("meta after one view: %s", body)
+	}
+
+	stats := func() string {
+		req := httptest.NewRequest("POST", "/api/vault/stats", strings.NewReader(`{"tokens":["`+resp.DeleteToken+`"]}`))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	if s := stats(); !strings.Contains(s, `"views":1,"max_views":2,"gone":false`) {
+		t.Fatalf("stats after one view: %s", s)
+	}
+
+	last := do(router, "POST", "/api/vault/"+resp.ID+"/open", nil)
+	if last.Code != http.StatusOK || last.Header().Get("X-Burn-Destroyed") != "true" {
+		t.Fatalf("last open: %d", last.Code)
+	}
+	if rec := do(router, "POST", "/api/vault/"+resp.ID+"/open", nil); rec.Code != http.StatusGone {
+		t.Fatalf("third open: %d", rec.Code)
+	}
+	if s := stats(); !strings.Contains(s, `"views":2,"max_views":2,"gone":true`) {
+		t.Fatalf("stats when used up: %s", s)
+	}
+}
+
+func TestInfoReportsClientIP(t *testing.T) {
+	router, _, _, cleanup := setupTestRouter(t, "")
+	defer cleanup()
+	if body := do(router, "GET", "/api/info", nil).Body.String(); !strings.Contains(body, `"client_ip":"192.0.2.1"`) {
+		t.Fatalf("info: %s", body)
+	}
+}
+
+func TestViewWhoseFileWasShreddedIsGone(t *testing.T) {
+	router, db, _, cleanup := setupTestRouter(t, "")
+	defer cleanup()
+	resp, _ := create(t, router, "?expiry=1h&views=3", blob(5))
+	sec, err := db.GetSecret(t.Context(), resp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the last view's shred landed between this request's claim and its open
+	if _, err := db.ExecForTest("UPDATE secrets SET storage_path = ? WHERE id = ?", sec.StoragePath+".shredded", resp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(router, "POST", "/api/vault/"+resp.ID+"/open", nil); rec.Code != http.StatusGone {
+		t.Fatalf("expected 410, got %d %s", rec.Code, rec.Body.String())
+	}
+}

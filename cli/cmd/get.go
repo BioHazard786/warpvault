@@ -22,7 +22,8 @@ var getCmd = &cobra.Command{
 	Short:   "Download and decrypt a secret",
 	Long: `Downloads the ciphertext and decrypts it locally. Text is printed to stdout. A file is saved under
 its original name in the current directory (never overwriting), or to -o <path>; use -o - for stdout.
-A burn-after-reading secret is destroyed on the server the moment it is downloaded.`,
+A burn-after-reading secret is destroyed on the server the moment it is downloaded (a view-limited one
+loses a view). A secret locked to other IP addresses is refused without using anything up.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runGet,
 }

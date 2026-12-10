@@ -35,13 +35,32 @@ To run your own changes, clone the repository and build the image under a local 
 
 ### Caddy
 
-[`deploy/Caddyfile.sample`](deploy/Caddyfile.sample): change the domain, copy it to `/etc/caddy/Caddyfile`, reload Caddy. It gets certificates itself, adds HSTS, and caps request bodies just above the secret size limit. One part matters and must stay:
-
-- `header_up X-Real-IP {remote_host}` overwrites whatever the client sent, so nobody can pick their own IP for the rate limiter.
+[`deploy/Caddyfile.sample`](deploy/Caddyfile.sample): change the domain, copy it to `/etc/caddy/Caddyfile`, reload Caddy. It gets certificates itself, adds HSTS, and caps request bodies just above the secret size limit. Caddy replaces `X-Forwarded-For` with the client's real address, and the app believes that header only from a trusted proxy (`WARPVAULT_TRUSTED_PROXIES`, which covers this host by default), so nobody can pick their own IP for the rate limiter or an IP-locked secret.
 
 ### Anything else
 
-Proxy everything on your domain to `127.0.0.1:8080`, **overwrite** `X-Real-IP` with the real client address, allow request bodies a bit over `WARPVAULT_MAX_SECRET_SIZE_MB`, and keep `WARPVAULT_TRUST_PROXY=true`.
+Proxy everything on your domain to `127.0.0.1:8080`, set `X-Forwarded-For` (nginx: `$proxy_add_x_forwarded_for`), and allow request bodies a bit over `WARPVAULT_MAX_SECRET_SIZE_MB`. A proxy on another host must be added to `WARPVAULT_TRUSTED_PROXIES`.
+
+### Behind Cloudflare
+
+Cloudflare's proxy (orange cloud) puts its own edge address in front of yours, so without this every visitor looks like a `104.x` / `172.64-71.x` address: rate limits are shared, and an IP-locked secret is checked against Cloudflare instead of the reader. Trust Cloudflare's ranges in the app, keeping the defaults, so it walks past them to the real client in `X-Forwarded-For`:
+
+```bash
+# .env, then `docker compose up -d`. The current list is at https://www.cloudflare.com/ips-v4 and /ips-v6
+WARPVAULT_TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32
+```
+
+Caddy must keep the `X-Forwarded-For` that Cloudflare sends and append to it, which it only does for proxies it trusts. Add this to the top of the Caddyfile:
+
+```
+{
+	servers {
+		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+	}
+}
+```
+
+Only let Cloudflare (or your proxy) reach the origin, or anyone could forge `X-Forwarded-For`. Check: `curl https://your.domain/api/info` must show your own public address as `client_ip`.
 
 **Leave access logging off.** Delete links (`/d/<token>`) are credentials. The app redacts them from its own logs; your proxy won't.
 
@@ -52,7 +71,7 @@ Set them in `.env` (compose passes them to the container). The full list with co
 | Variable                                                      | Default                                 | What it does                                                                                                                                                             |
 | ------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `WARPVAULT_BASE_URL`                                          | `http://localhost:8080`                 | The public address, used in share and delete links. **Set this.** No trailing slash.                                                                                     |
-| `WARPVAULT_TRUST_PROXY`                                       | `false`                                 | Trust `X-Real-IP` / `X-Forwarded-For`, so rate limits see real clients. `true` behind a proxy, and only then.                                                            |
+| `WARPVAULT_TRUSTED_PROXIES`                                   | `127.0.0.1,172.16.0.0/12`               | Peers whose `X-Forwarded-For` is believed, so rate limits and IP locks see real clients. The default covers a proxy on this host. Behind Cloudflare, add its ranges.        |
 | `WARPVAULT_AUTH_TOKEN`                                        | empty                                   | If set, creating a secret needs this token (`openssl rand -hex 24`). Opening one never does. For a private instance.                                                    |
 | `WARPVAULT_MAX_SECRET_SIZE_MB`                                | `25`                                    | The largest secret. Raise the proxy's body limit with it.                                                                                                                |
 | `WARPVAULT_ALLOWED_EXPIRIES`                                  | `burn,1h,12h,24h,72h`                   | Lifetimes the UI offers and the API accepts. An unopened `burn` secret is still deleted after 72 hours.                                                                  |
@@ -94,7 +113,8 @@ Data goes to `./data` relative to where you start it (the startup log prints the
 ## Troubleshooting
 
 - **Links say `http://localhost:8080`**: `WARPVAULT_BASE_URL` isn't set.
-- **`429` for everyone**: `WARPVAULT_TRUST_PROXY` is off behind a proxy, so every user looks like the proxy. Or many users really do share one IP: raise the rate limits.
+- **IP-locked secrets refuse everyone, or let everyone in**: the server isn't seeing real client addresses. `curl https://your.domain/api/info` shows `client_ip`; it must be your own address, not the proxy's. Fix `WARPVAULT_TRUSTED_PROXIES` (behind Cloudflare, add its ranges; see "Behind Cloudflare").
+- **`429` for everyone**: `WARPVAULT_TRUSTED_PROXIES` doesn't match your proxy (or Cloudflare), so every user looks like the proxy. Or many users really do share one IP: raise the rate limits.
 - **Big secrets fail with `413`**: the proxy's body limit is below `WARPVAULT_MAX_SECRET_SIZE_MB`.
 - **Links open the browser instead of the Android app**: `curl https://your.domain/.well-known/assetlinks.json` must return JSON, not 404. Then reinstall the app, or run `adb shell pm verify-app-links --re-verify com.biohazard786.warpvault`.
 - **`connection refused` from a proxy on another host**: the port binds to `127.0.0.1` only. Change the `ports:` line in `docker-compose.yml` and firewall it so only the proxy can reach it.

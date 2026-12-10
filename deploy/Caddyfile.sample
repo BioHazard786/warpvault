@@ -14,11 +14,9 @@ vault.example.com {
 		max_size 26MB
 	}
 
-	reverse_proxy 127.0.0.1:8080 {
-		# Overwrite anything a client sent: with WARPVAULT_TRUST_PROXY=true the app reads X-Real-IP for
-		# rate limiting, and Caddy would otherwise pass a spoofed one straight through.
-		header_up X-Real-IP {remote_host}
-	}
+	# Caddy replaces X-Forwarded-For with the client's address, which the app trusts from this proxy
+	# (WARPVAULT_TRUSTED_PROXIES). Behind Cloudflare's proxy, see DEPLOY.md "Behind Cloudflare".
+	reverse_proxy 127.0.0.1:8080
 
 	# Do NOT enable access logging (`log { ... }`): /d/<token> and /api/destroy/<token> paths are
 	# credentials, and the app deliberately redacts them from its own logs. Caddy logs nothing by default.

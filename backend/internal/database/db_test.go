@@ -146,3 +146,49 @@ func TestSoftDeleteByToken(t *testing.T) {
 		t.Fatalf("expected sql.ErrNoRows after soft delete, got: %v", err)
 	}
 }
+
+func TestViewLimitClaimsAndStats(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	if err := db.InsertSecret(ctx, &SecretRecord{
+		ID: "views3", SizeBytes: 64, StoragePath: "vi/ew/views3.enc", DeleteToken: "tok3", UploaderIP: "10.0.0.1",
+		IsBurnOnRead: true, MaxViews: 3, AllowedIPs: "10.0.0.0/8",
+		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetSecret(ctx, "views3")
+	if err != nil || got.MaxViews != 3 || got.AllowedIPs != "10.0.0.0/8" {
+		t.Fatalf("round trip: %+v %v", got, err)
+	}
+	for i := 1; i <= 3; i++ {
+		c, err := db.AtomicClaimBurnSecret(ctx, "views3")
+		if err != nil {
+			t.Fatalf("claim %d: %v", i, err)
+		}
+		if (c.DeletedAt != nil) != (i == 3) {
+			t.Errorf("claim %d: DeletedAt=%v, want set only on the last view", i, c.DeletedAt)
+		}
+	}
+	if _, err := db.AtomicClaimBurnSecret(ctx, "views3"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("4th claim: %v", err)
+	}
+
+	stats, err := db.GetStatsByDeleteTokens(ctx, []string{"tok3", "unknown"})
+	if err != nil || len(stats) != 1 || stats["views3"] != (SecretStats{Views: 3, MaxViews: 3, Gone: true}) {
+		t.Fatalf("stats: %+v %v", stats, err)
+	}
+
+	// A plain burn secret inserted without MaxViews gets a limit of one.
+	if err := db.InsertSecret(ctx, &SecretRecord{
+		ID: "burn1", SizeBytes: 64, StoragePath: "x", DeleteToken: "tok1", UploaderIP: "1.1.1.1",
+		IsBurnOnRead: true, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetSecret(ctx, "burn1"); got.MaxViews != 1 {
+		t.Errorf("burn default MaxViews = %d", got.MaxViews)
+	}
+}

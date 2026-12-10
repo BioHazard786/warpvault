@@ -36,12 +36,18 @@ func TestCreateAndOpen(t *testing.T) {
 	mux.HandleFunc("POST /api/vault/abc/open", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("blob")) })
 	mux.HandleFunc("POST /api/vault/gone/open", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusGone) })
 	mux.HandleFunc("POST /api/vault/none/open", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) })
+	mux.HandleFunc("POST /api/vault/locked/open", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"locked","ip_locked":true,"client_ip":"198.51.100.4"}`))
+	})
+	var deleted string
+	mux.HandleFunc("DELETE /api/vault/abc", func(w http.ResponseWriter, r *http.Request) { deleted = r.Header.Get("X-Delete-Token") })
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
 	c := New(ts.URL, "tok")
-	res, err := c.Create(context.Background(), []byte("blob"), "burn")
-	if err != nil || res.ID != "abc" || !res.Burn || gotAuth != "tok" || gotQuery != "expiry=burn" {
+	res, err := c.Create(context.Background(), []byte("blob"), CreateOptions{Expiry: "1h", Views: 3, IPs: []string{"10.0.0.0/8", "203.0.113.7"}})
+	if err != nil || res.ID != "abc" || !res.Burn || gotAuth != "tok" || gotQuery != "expiry=1h&ip=10.0.0.0%2F8%2C203.0.113.7&views=3" {
 		t.Fatalf("Create: %+v %v auth=%q query=%q", res, err, gotAuth, gotQuery)
 	}
 	if b, err := c.Open(context.Background(), "abc"); err != nil || string(b) != "blob" {
@@ -52,5 +58,12 @@ func TestCreateAndOpen(t *testing.T) {
 	}
 	if _, err := c.Open(context.Background(), "none"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("404: got %v", err)
+	}
+	if err := c.Delete(context.Background(), "abc", "t"); err != nil || deleted != "t" {
+		t.Errorf("Delete: %v token=%q", err, deleted)
+	}
+	var locked *IPLockedError
+	if _, err := c.Open(context.Background(), "locked"); !errors.As(err, &locked) || locked.ClientIP != "198.51.100.4" {
+		t.Errorf("403: got %v", err)
 	}
 }

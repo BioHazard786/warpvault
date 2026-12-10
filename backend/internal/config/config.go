@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -43,9 +44,12 @@ type Config struct {
 	GCInterval         time.Duration `env:"WARPVAULT_GC_INTERVAL" envDefault:"60s"`
 	RateLimitReqPerSec float64       `env:"WARPVAULT_RATE_LIMIT_RPS" envDefault:"10.0"`
 	RateLimitBurst     int           `env:"WARPVAULT_RATE_LIMIT_BURST" envDefault:"30"`
-	TrustProxy         bool          `env:"WARPVAULT_TRUST_PROXY" envDefault:"false"`
-	LogLevel           string        `env:"WARPVAULT_LOG_LEVEL" envDefault:"info"`
-	LogFormat          string        `env:"WARPVAULT_LOG_FORMAT" envDefault:"text"`
+	// Peers whose X-Forwarded-For is believed (IPs or CIDRs). The default covers a proxy on this host
+	// reaching the container over Docker's bridge. Behind Cloudflare, add its ranges (DEPLOY.md).
+	TrustedProxiesRaw []string       `env:"WARPVAULT_TRUSTED_PROXIES" envDefault:"127.0.0.1,172.16.0.0/12" envSeparator:","`
+	TrustedProxies    []netip.Prefix `env:"-"`
+	LogLevel          string         `env:"WARPVAULT_LOG_LEVEL" envDefault:"info"`
+	LogFormat         string         `env:"WARPVAULT_LOG_FORMAT" envDefault:"text"`
 	// AndroidCertSHA256 are the signing-certificate fingerprints of the Android app, served at
 	// /.well-known/assetlinks.json so share links open the app. Empty = the file is not served.
 	AndroidCertSHA256 []string `env:"WARPVAULT_ANDROID_CERT_SHA256" envSeparator:","`
@@ -73,7 +77,6 @@ func LoadConfig() *Config {
 		flag.StringVar(&cfg.AuthToken, "auth-token", cfg.AuthToken, "Optional secret token required for creating vaults")
 		flag.StringVar(&cfg.DefaultExpiry, "default-expiry", cfg.DefaultExpiry, "Default expiration duration if omitted")
 		flag.BoolVar(&cfg.HealthCheck, "healthcheck", false, "Probe /healthz on the local server and exit")
-		flag.BoolVar(&cfg.TrustProxy, "trust-proxy", cfg.TrustProxy, "Trust X-Real-IP and X-Forwarded-For headers from reverse proxy")
 	}
 
 	if !flag.Parsed() {
@@ -83,7 +86,35 @@ func LoadConfig() *Config {
 	// Clean trailing slash from BaseURL
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 
+	var bad []string
+	cfg.TrustedProxies, bad = ParsePrefixes(cfg.TrustedProxiesRaw)
+	if len(bad) > 0 {
+		fmt.Fprintf(os.Stderr, "warning: ignoring invalid WARPVAULT_TRUSTED_PROXIES entries: %s\n", strings.Join(bad, ", "))
+	}
+	if os.Getenv("WARPVAULT_TRUST_PROXY") != "" {
+		fmt.Fprintln(os.Stderr, "warning: WARPVAULT_TRUST_PROXY is gone; set WARPVAULT_TRUSTED_PROXIES instead (see DEPLOY.md)")
+	}
+
 	return cfg
+}
+
+// ParsePrefixes turns "127.0.0.1, 10.0.0.0/8" into prefixes; a bare address is a single host. It also
+// returns the entries it couldn't parse.
+func ParsePrefixes(list []string) (out []netip.Prefix, bad []string) {
+	for _, s := range list {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(s); err == nil {
+			out = append(out, p.Masked())
+		} else if a, err := netip.ParseAddr(s); err == nil {
+			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		} else {
+			bad = append(bad, s)
+		}
+	}
+	return out, bad
 }
 
 // MaxSecretSizeBytes returns the configured maximum secret size in bytes.

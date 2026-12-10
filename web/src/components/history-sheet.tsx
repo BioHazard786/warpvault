@@ -20,24 +20,47 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet"
-import { deleteSecret } from "@/lib/api"
+import { deleteSecret, fetchStats, type Stats } from "@/lib/api"
 import { expiresIn } from "@/lib/format"
 import { clearHistory, removeHistory, useHistory, type HistoryRecord } from "@/lib/history"
-import { IconFlame, IconHistory, IconLock, IconTrash } from "@tabler/icons-react"
-import { useState } from "react"
+import { IconFlame, IconHistory, IconLock, IconNetwork, IconTrash } from "@tabler/icons-react"
+import { useEffect, useState } from "react"
 
-function Row({ r }: { r: HistoryRecord }) {
+/** Read receipt for one row. `stats` is undefined until loaded; a secret the server no longer
+ *  knows has no entry in it. */
+function receipt(r: HistoryRecord, stats?: Record<string, Stats>): string {
+  if (!stats || !r.deleteToken) return ""
+  const s = stats[r.id]
+  if (!s) return "gone"
+  if (s.gone) return s.max_views && s.views >= s.max_views ? "burned" : "gone"
+  if (s.views === 0) return "not opened yet"
+  if (s.max_views) return `opened ${s.views}/${s.max_views}`
+  return `opened ${s.views}×`
+}
+
+function Row({ r, stats }: { r: HistoryRecord; stats?: Record<string, Stats> }) {
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   return (
     <Attachment state={error ? "error" : "done"} className="w-full" title={r.id}>
-      <AttachmentMedia>{r.burn ? <IconFlame /> : <IconLock />}</AttachmentMedia>
+      <AttachmentMedia>
+        {r.burn ? <IconFlame /> : r.ipLocked ? <IconNetwork /> : <IconLock />}
+      </AttachmentMedia>
       <AttachmentContent>
         <AttachmentTitle className="font-mono">{r.id}</AttachmentTitle>
         <AttachmentDescription className="font-mono tabular-nums">
           {error
             ? `Delete failed · ${error}`
-            : [r.burn ? "Burn after reading" : "Timed", expiresIn(r.expiresAt)]
+            : [
+                r.burn
+                  ? (r.maxViews ?? 1) > 1
+                    ? `${r.maxViews} views`
+                    : "Burn after reading"
+                  : "Timed",
+                r.ipLocked && "IP locked",
+                receipt(r, stats),
+                expiresIn(r.expiresAt),
+              ]
                 .filter(Boolean)
                 .join(" · ")}
         </AttachmentDescription>
@@ -67,11 +90,27 @@ function Row({ r }: { r: HistoryRecord }) {
   )
 }
 
+/** Mounted only while the sheet is open, so receipts are fetched each time it opens. */
+function Rows({ history }: { history: HistoryRecord[] }) {
+  const [stats, setStats] = useState<Record<string, Stats>>()
+  const tokens = history
+    .map((r) => r.deleteToken)
+    .filter(Boolean)
+    .join(" ")
+  useEffect(() => {
+    // receipts are a nicety: if the request fails the rows just don't show them
+    fetchStats(tokens.split(" ").filter(Boolean))
+      .then(setStats)
+      .catch(() => {})
+  }, [tokens])
+  return history.map((r) => <Row key={r.id} r={r} stats={stats} />)
+}
+
 export function HistorySheet() {
   const history = useHistory()
   return (
     <Sheet>
-      <SheetTrigger render={<Button variant="outline" size="icon" aria-label="Secret history" />}>
+      <SheetTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Secret history" />}>
         <IconHistory />
       </SheetTrigger>
       <SheetContent side="right">
@@ -94,7 +133,7 @@ export function HistorySheet() {
               </EmptyHeader>
             </Empty>
           ) : (
-            history.map((r) => <Row key={r.id} r={r} />)
+            <Rows history={history} />
           )}
         </div>
         {history.length > 0 && (

@@ -3,11 +3,14 @@ package api
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -26,6 +29,9 @@ const (
 	blobVersion   = 0x01
 	blobHeaderLen = 1 + 1 + 16 + 12
 	blobMinLen    = blobHeaderLen + 16
+
+	maxViewLimit = 100 // most views a secret can allow (?views=N)
+	maxStatsIDs  = 50  // size of the clients' history lists
 )
 
 // VaultResponse is returned when a secret is stored.
@@ -37,7 +43,9 @@ type VaultResponse struct {
 	SizeBytes   int64     `json:"size_bytes"`
 	CreatedAt   time.Time `json:"created_at"`
 	ExpiresAt   time.Time `json:"expires_at"`
-	Burn        bool      `json:"burn"`
+	Burn        bool      `json:"burn"`      // has a view limit; destroyed on its last view
+	MaxViews    int       `json:"max_views"` // 0 when only the expiry limits it
+	IPLocked    bool      `json:"ip_locked"`
 }
 
 // VaultHandler handles encrypted secret storage, single-use burn claims, and streaming.
@@ -65,7 +73,25 @@ func (h *VaultHandler) HandleCreateSecret(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	dur, isBurn, err := h.cfg.ParseExpiry(r.URL.Query().Get("expiry"))
+	q := r.URL.Query()
+	dur, isBurn, err := h.cfg.ParseExpiry(q.Get("expiry"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	maxViews := 0
+	if isBurn {
+		maxViews = 1
+	}
+	if v := q.Get("views"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxViewLimit {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("views must be a number from 1 to %d", maxViewLimit))
+			return
+		}
+		maxViews, isBurn = n, true
+	}
+	allowedIPs, err := util.ParseAllowedIPs(q.Get("ip"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -133,8 +159,10 @@ func (h *VaultHandler) HandleCreateSecret(w http.ResponseWriter, r *http.Request
 		SizeBytes:    written,
 		StoragePath:  relPath,
 		DeleteToken:  deleteToken,
-		UploaderIP:   ClientIP(r, h.cfg.TrustProxy),
+		UploaderIP:   util.ClientIP(r, h.cfg.TrustedProxies),
 		IsBurnOnRead: isBurn,
+		MaxViews:     maxViews,
+		AllowedIPs:   allowedIPs,
 		CreatedAt:    now,
 		ExpiresAt:    now.Add(dur),
 	}
@@ -154,6 +182,8 @@ func (h *VaultHandler) HandleCreateSecret(w http.ResponseWriter, r *http.Request
 		CreatedAt:   now,
 		ExpiresAt:   record.ExpiresAt,
 		Burn:        isBurn,
+		MaxViews:    maxViews,
+		IPLocked:    allowedIPs != "",
 	})
 }
 
@@ -190,14 +220,28 @@ func (h *VaultHandler) HandleGetMeta(w http.ResponseWriter, r *http.Request) {
 	if secret == nil {
 		return
 	}
+	viewsLeft := 0 // 0 = no view limit
+	if secret.IsBurnOnRead {
+		viewsLeft = secret.MaxViews - secret.DownloadCount
+	}
+	ip := util.ClientIP(r, h.cfg.TrustedProxies)
+	allowed := util.IPAllowed(secret.AllowedIPs, ip)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
+	// The allowlist itself is never sent: it would show anyone with the link where the sender expects the reader to be.
+	meta := map[string]any{
 		"id":         secret.ID,
 		"size_bytes": secret.SizeBytes,
 		"burn":       secret.IsBurnOnRead,
+		"views_left": viewsLeft,
 		"passphrase": h.hasPassphrase(secret.StoragePath),
 		"expires_at": secret.ExpiresAt,
-	})
+		"ip_locked":  secret.AllowedIPs != "",
+		"ip_allowed": allowed,
+	}
+	if !allowed {
+		meta["client_ip"] = ip // the caller's own address, so they can ask the sender to add it
+	}
+	writeJSON(w, http.StatusOK, meta)
 }
 
 // hasPassphrase reads the blob's flags byte (a public header field) so the viewer can ask for the
@@ -215,24 +259,35 @@ func (h *VaultHandler) hasPassphrase(storagePath string) bool {
 	return hdr[1]&0x01 != 0
 }
 
-// HandleOpenSecret handles POST /api/vault/{id}/open: streams the ciphertext and, for
-// burn-after-reading secrets, atomically claims it. POST (never GET) so link previews, crawlers and
-// prefetchers can't burn a secret.
+// HandleOpenSecret handles POST /api/vault/{id}/open: streams the ciphertext and, for secrets with a
+// view limit, atomically takes one view. POST (never GET) so link previews, crawlers and prefetchers
+// can't burn a secret.
 func (h *VaultHandler) HandleOpenSecret(w http.ResponseWriter, r *http.Request) {
 	secret := h.lookup(w, r)
 	if secret == nil {
 		return
 	}
 
+	// Checked before the claim, so a refused caller never uses up a view.
+	if ip := util.ClientIP(r, h.cfg.TrustedProxies); !util.IPAllowed(secret.AllowedIPs, ip) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "this secret can only be opened from other IP addresses", "ip_locked": true, "client_ip": ip,
+		})
+		return
+	}
+
 	if secret.IsBurnOnRead {
 		claimed, err := h.db.AtomicClaimBurnSecret(r.Context(), secret.ID)
 		if err != nil {
-			// Lost the race: another request claimed it first.
+			// Lost the race: other requests took the last view first.
 			writeJSON(w, http.StatusGone, map[string]any{"error": "secret has already been burned or destroyed", "burned": true})
 			return
 		}
-		h.streamCiphertext(w, claimed.StoragePath, claimed.SizeBytes, true)
-		h.cleaner.EnqueueImmediate(claimed.ID, claimed.StoragePath, claimed.SizeBytes)
+		last := claimed.DeletedAt != nil
+		h.streamCiphertext(w, claimed.StoragePath, claimed.SizeBytes, last)
+		if last {
+			h.cleaner.EnqueueImmediate(claimed.ID, claimed.StoragePath, claimed.SizeBytes)
+		}
 		return
 	}
 
@@ -242,6 +297,11 @@ func (h *VaultHandler) HandleOpenSecret(w http.ResponseWriter, r *http.Request) 
 
 func (h *VaultHandler) streamCiphertext(w http.ResponseWriter, storagePath string, sizeBytes int64, wasBurned bool) {
 	reader, _, err := h.storage.Open(storagePath)
+	if errors.Is(err, fs.ErrNotExist) {
+		// a concurrent request took the last view and the file was shredded before this one opened it
+		writeJSON(w, http.StatusGone, map[string]any{"error": "secret has already been burned or destroyed", "burned": true})
+		return
+	}
 	if err != nil {
 		h.logger.Error("failed to open storage file", "path", storagePath, "error", err)
 		writeError(w, http.StatusInternalServerError, "secret file could not be opened")
@@ -257,4 +317,24 @@ func (h *VaultHandler) streamCiphertext(w http.ResponseWriter, storagePath strin
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, reader)
+}
+
+// HandleStats handles POST /api/vault/stats {"tokens":[...]}: view counts for the secrets whose delete
+// tokens the caller holds, keyed by secret ID. A delete token proves you sent it, so nobody else can ask.
+func (h *VaultHandler) HandleStats(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Tokens []string `json:"tokens"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil || len(body.Tokens) > maxStatsIDs {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf(`send {"tokens":[...]} with up to %d delete tokens`, maxStatsIDs))
+		return
+	}
+	stats, err := h.db.GetStatsByDeleteTokens(r.Context(), body.Tokens)
+	if err != nil {
+		h.logger.Error("error querying secret stats", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, stats)
 }

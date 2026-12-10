@@ -24,6 +24,8 @@ Part of the Warp family: [warplabs.info](https://warplabs.info).
 echo "sk_live_999888777" | warpvault                    # burns after one read
 warpvault send -f ~/.ssh/id_ed25519 --expiry 12h        # a file, kept for 12 hours
 warpvault send -p "the staging database password"       # also needs a passphrase (asked without echo)
+warpvault send --ip me --views 3 -e 24h "vpn config"      # opens only from your network, at most 3 times
+warpvault send -f ./deploy-keys                          # a folder goes as one zip
 
 warpvault get "https://vault.warplabs.info/v/a8X2mP9z#KEY"                   # text to stdout
 warpvault get "https://vault.warplabs.info/v/a8X2mP9z#KEY" -o ./id_ed25519   # files to disk
@@ -35,6 +37,8 @@ Mix and match freely: send from the CLI, open on your phone, whatever. They all 
 
 - **The key never reaches the server.** It lives in the link's `#fragment`, which browsers don't send. The server gets AES-256-GCM ciphertext, so it can't read it and can't tamper with it unnoticed either.
 - **Burn after reading is the default.** Opening a secret deletes it from disk and database in the same step.
+- **Read it N times, not just once.** Pick a view limit and the last view shreds it. Your history shows whether it was opened yet.
+- **Lock it to a network.** List the IP addresses or ranges (office, VPN) that may open it; anyone else is refused before a view is used up. The server enforces it on top of the encryption, so it narrows who can use a leaked link, but you're trusting the server to check.
 - **Optional passphrase.** It's mixed into the key (PBKDF2, 600k rounds), so a leaked link alone opens nothing. Send it over a different channel than the link.
 - **Link previews can't burn it.** Slack, Discord and iMessage love to open links. Opening a secret is a `POST` behind a *Reveal* button, so the bots get nothing.
 - **Typos are free.** A wrong passphrase doesn't cost you the secret: the ciphertext stays in the tab (or the app) and you just try again.

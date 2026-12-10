@@ -64,7 +64,13 @@ private fun FormPage(controller: AppController, platform: Platform, onHistory: (
 
         Composer(controller, platform, file, textBytes, tooBig, idle)
 
-        if (info != null) Expiry(info, draft.expiry, idle) { controller.draft = draft.copy(expiry = it) }
+        if (info != null) {
+            Expiry(info, draft.expiry, draft.views, idle, { controller.draft = controller.draft.copy(expiry = it) }) {
+                controller.draft = controller.draft.copy(views = it)
+            }
+            // only offered when the server says it supports the lock: an older one would silently ignore it
+            if (info.clientIp.isNotEmpty()) NetworkLock(info.clientIp, draft.ips, idle) { controller.draft = controller.draft.copy(ips = it) }
+        }
 
         Spacer(Modifier.height(24.dp))
         SecretField(
@@ -153,17 +159,54 @@ private fun ComposerButton(icon: Int, label: String, enabled: Boolean, onClick: 
     }
 
 @Composable
-private fun Expiry(info: Info, selected: String, enabled: Boolean, onSelect: (String) -> Unit) {
+private fun Expiry(info: Info, selected: String, views: Int, enabled: Boolean, onSelect: (String) -> Unit, onViews: (Int) -> Unit) {
     SectionHeader("Self-destruct")
     ConnectedChoice(
         info.allowedExpiries, selected, { if (it == "burn") "Burn" else it }, onSelect,
         enabled = enabled, icon = { if (it == "burn") R.drawable.ic_local_fire_department else null },
     )
+    val limited = selected != "burn" && views > 0
+    if (selected != "burn" && info.maxViews > 0) {
+        Text(
+            "Views", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
+        )
+        ConnectedChoice(listOf(0, 1, 3, 5, 10).filter { it <= info.maxViews }, views, { if (it == 0) "∞" else "$it" }, onViews, enabled = enabled)
+    }
     Text(
         if (selected == "burn") "Gone the first time it is opened, or after 72 hours if nobody does."
+        else if (limited) "Gone after ${plural(views, "view")} or $selected from now, whichever comes first."
         else "Gone $selected from now, however often it is opened.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+    )
+}
+
+/** IP addresses or ranges that may open the secret. The server checks them; the recipient never sees the list. */
+@Composable
+private fun NetworkLock(clientIp: String, ips: String, enabled: Boolean, onChange: (String) -> Unit) {
+    SectionHeader("Network lock")
+    OutlinedTextField(
+        value = ips,
+        onValueChange = onChange,
+        enabled = enabled,
+        singleLine = true,
+        placeholder = { Text("Only opens from, e.g. 203.0.113.7, 10.0.0.0/8") },
+        leadingIcon = { Glyph(R.drawable.ic_dns) },
+        trailingIcon = {
+            TextButton(
+                onClick = {
+                    val list = ips.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (clientIp !in list) onChange((list + clientIp).joinToString(", "))
+                },
+                enabled = enabled, modifier = Modifier.padding(end = 4.dp),
+            ) { Text("My IP") }
+        },
+        supportingText = { Text("Optional. Anyone else is refused before anything is used up. Mobile data changes your IP often.") },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth(),
     )
 }
 
@@ -199,8 +242,12 @@ private fun ResultPage(controller: AppController, platform: Platform, result: Sh
         ) else {
             Hero(
                 if (record.burn) R.drawable.ic_local_fire_department else R.drawable.ic_check,
-                if (record.burn) "Burns after one view" else expiresIn(record.expiresAt).replaceFirstChar { it.uppercase() },
-                dotted("Encrypted on this phone", if (result.passphrase) "send the passphrase apart from the link" else "") + ".",
+                if (record.burn) "Burns after ${if (record.maxViews > 1) "${record.maxViews} views" else "one view"}"
+                else expiresIn(record.expiresAt).replaceFirstChar { it.uppercase() },
+                dotted(
+                    "Encrypted on this phone", if (record.ipLocked) "only opens from the addresses you listed" else "",
+                    if (result.passphrase) "send the passphrase apart from the link" else "",
+                ) + ".",
             )
             SectionCard { Text(result.link, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)) }
             Text(

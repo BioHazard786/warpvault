@@ -2,7 +2,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev
 SERVER_LDFLAGS = -s -w -X github.com/BioHazard786/warpvault/backend/internal/config.Version=$(VERSION)
 CLI_LDFLAGS = -s -w -X github.com/BioHazard786/warpvault/cli/internal/version.Version=$(VERSION)
 
-.PHONY: all build-frontend build-server build-cli build test run dev-web fixtures clean clean-data
+.PHONY: all build-frontend build-server build-cli build test run dev-backend dev-web fixtures clean clean-data
 
 all: build
 
@@ -25,6 +25,10 @@ test:
 
 run: build-frontend build-server
 	./warpvault-server
+
+# Go server on :8080 without rebuilding the SPA; pair with dev-web. Uses ./data like `run`.
+dev-backend:
+	cd backend && WARPVAULT_DB_PATH=../data/warpvault.db WARPVAULT_STORAGE_PATH=../data/storage go run ./cmd/warpvault-server
 
 # Vite dev server on :5173, proxying /api to a backend on :8080.
 dev-web:

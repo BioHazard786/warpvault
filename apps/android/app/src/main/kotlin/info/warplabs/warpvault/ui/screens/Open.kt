@@ -98,7 +98,8 @@ private fun SessionPage(controller: AppController, s: OpenSession, platform: Pla
     ) {
         when {
             s.gone != null -> Gone(s.gone!!, controller::closeSession)
-            secret != null -> Revealed(secret, text, shown, meta?.burn == true, platform)
+            secret != null -> Revealed(secret, text, shown, s.destroyed, platform)
+            meta != null && !meta.ipAllowed -> Locked(meta.clientIp, controller::closeSession)
             meta != null -> Ready(controller, s, meta)
             s.error != null -> ErrorRow(s.error!!) { TextButton(onClick = { controller.loadMeta(s) }) { Text("Retry") } }
             else -> Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(64.dp)) }
@@ -126,14 +127,33 @@ private fun Gone(status: Int, onClose: () -> Unit) = Column(Modifier.fillMaxWidt
     FilledTonalButton(onClick = onClose, shapes = ButtonDefaults.shapes()) { Text("Open another link") }
 }
 
+/** The sender locked it to other addresses: opening would be refused, and nothing has been used up. */
+@Composable
+private fun Locked(clientIp: String, onClose: () -> Unit) = Column(Modifier.fillMaxWidth().padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Hero(
+        R.drawable.ic_dns, "Locked to another network",
+        dotted(
+            if (clientIp.isNotEmpty()) "You're connecting from $clientIp" else "",
+            "open it from the network the sender expects, or ask them to add your address",
+        ) + ". Nothing was opened or used up.",
+        MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer, MaterialShapes.Cookie12Sided.toShape(),
+    )
+    FilledTonalButton(onClick = onClose, shapes = ButtonDefaults.shapes()) { Text("Open another link") }
+}
+
 @Composable
 private fun Ready(controller: AppController, s: OpenSession, meta: Meta) {
     val canReveal = !s.busy && s.key.isNotBlank() && (!meta.passphrase || s.passphrase.isNotEmpty())
     val reveal = { if (canReveal) controller.reveal(s) }
-    if (meta.burn) Hero(
+    // the last view destroys it; before that a view-limited secret just loses one view
+    val lastView = meta.burn && meta.viewsLeft <= 1
+    if (lastView) Hero(
         R.drawable.ic_local_fire_department, "Burns after reading",
         dotted(formatBytes(meta.sizeBytes), "revealing it deletes it from the server"),
         MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer, MaterialShapes.SoftBurst.toShape(),
+    ) else if (meta.burn) Hero(
+        R.drawable.ic_local_fire_department, "${meta.viewsLeft} views left",
+        dotted(formatBytes(meta.sizeBytes), "this reveal uses one", "the last one deletes it"),
     ) else Hero(
         R.drawable.ic_lock, "A secret for you",
         dotted(formatBytes(meta.sizeBytes), expiresIn(meta.expiresAt), "decrypted on this phone"),
@@ -159,14 +179,14 @@ private fun Ready(controller: AppController, s: OpenSession, meta: Meta) {
         onClick = reveal,
         enabled = canReveal,
         shapes = ButtonDefaults.shapesFor(ButtonDefaults.MediumContainerHeight),
-        colors = if (meta.burn) ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors(),
+        colors = if (lastView) ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors(),
         contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MediumContainerHeight),
         modifier = Modifier.fillMaxWidth().heightIn(ButtonDefaults.MediumContainerHeight),
     ) {
         // the default primary color would vanish on the primary button
         if (s.busy) LoadingIndicator(Modifier.size(28.dp), color = LocalContentColor.current) else Glyph(R.drawable.ic_lock_open)
         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-        Text(if (s.busy) "Decrypting…" else if (meta.burn && s.blob == null) "Reveal & destroy" else "Reveal")
+        Text(if (s.busy) "Decrypting…" else if (lastView && s.blob == null) "Reveal & destroy" else "Reveal")
     }
 }
 

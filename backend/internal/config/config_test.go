@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -43,5 +44,13 @@ func TestDefaultConfig(t *testing.T) {
 	_, _, err = cfg.ParseExpiry("999h")
 	if err == nil {
 		t.Error("expected error for unallowed expiry 999h")
+	}
+}
+
+func TestParsePrefixes(t *testing.T) {
+	got, bad := ParsePrefixes([]string{" 127.0.0.1", "172.16.0.0/12", "", "2400:cb00::/32", "nope", "10.1.2.3/8"})
+	want := "[127.0.0.1/32 172.16.0.0/12 2400:cb00::/32 10.0.0.0/8]"
+	if fmt.Sprint(got) != want || len(bad) != 1 || bad[0] != "nope" {
+		t.Fatalf("got %v bad %v", got, bad)
 	}
 }
