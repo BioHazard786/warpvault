@@ -1,0 +1,2 @@
+v1.2.1
+ - Cleaner create screen: network lock and passphrase are switches that open their field only when you turn them on

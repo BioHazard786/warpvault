@@ -3,6 +3,9 @@
 package info.warplabs.warpvault.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,17 +71,11 @@ private fun FormPage(controller: AppController, platform: Platform, onHistory: (
             Expiry(info, draft.expiry, draft.views, idle, { controller.draft = controller.draft.copy(expiry = it) }) {
                 controller.draft = controller.draft.copy(views = it)
             }
-            // only offered when the server says it supports the lock: an older one would silently ignore it
-            if (info.clientIp.isNotEmpty()) NetworkLock(info.clientIp, draft.ips, idle) { controller.draft = controller.draft.copy(ips = it) }
+            Protection(controller, info.clientIp, idle)
         }
 
-        Spacer(Modifier.height(24.dp))
-        SecretField(
-            draft.passphrase, { controller.draft = controller.draft.copy(passphrase = it) }, "Passphrase (optional)", R.drawable.ic_key,
-            enabled = idle, supportingText = if (draft.passphrase.isNotEmpty()) "The recipient needs it too. Send it apart from the link." else null,
-        )
         if (info?.authRequired == true) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(24.dp))
             SecretField(
                 controller.settings.token, { controller.saveSettings(controller.settings.copy(token = it)) },
                 "Upload token (this server requires one)", R.drawable.ic_lock, enabled = idle,
@@ -168,7 +165,7 @@ private fun Expiry(info: Info, selected: String, views: Int, enabled: Boolean, o
     val limited = selected != "burn" && views > 0
     if (selected != "burn" && info.maxViews > 0) {
         Text(
-            "Views", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            "Max views", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
         )
         ConnectedChoice(listOf(0, 1, 3, 5, 10).filter { it <= info.maxViews }, views, { if (it == 0) "∞" else "$it" }, onViews, enabled = enabled)
@@ -182,33 +179,72 @@ private fun Expiry(info: Info, selected: String, views: Int, enabled: Boolean, o
     )
 }
 
-/** IP addresses or ranges that may open the secret. The server checks them; the recipient never sees the list. */
+/** Optional locks as switch rows, like Settings; a switched-on row shows its field below the group. */
 @Composable
-private fun NetworkLock(clientIp: String, ips: String, enabled: Boolean, onChange: (String) -> Unit) {
-    SectionHeader("Network lock")
-    OutlinedTextField(
-        value = ips,
-        onValueChange = onChange,
-        enabled = enabled,
-        singleLine = true,
-        placeholder = { Text("Only opens from, e.g. 203.0.113.7, 10.0.0.0/8") },
-        leadingIcon = { Glyph(R.drawable.ic_dns) },
-        trailingIcon = {
-            TextButton(
-                onClick = {
-                    val list = ips.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                    if (clientIp !in list) onChange((list + clientIp).joinToString(", "))
-                },
-                enabled = enabled, modifier = Modifier.padding(end = 4.dp),
-            ) { Text("My IP") }
-        },
-        supportingText = { Text("Optional. Anyone else is refused before anything is used up. Mobile data changes your IP often.") },
-        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
-        shape = MaterialTheme.shapes.large,
-        modifier = Modifier.fillMaxWidth(),
-    )
+private fun Protection(controller: AppController, clientIp: String, enabled: Boolean) {
+    val draft = controller.draft
+    val set = { d: Draft -> controller.draft = d }
+    // the lock is only offered when the server reports the client IP: an older server would silently ignore it
+    val lock = clientIp.isNotEmpty()
+    val rows = if (lock) 2 else 1
+    SectionHeader("Protection")
+    RowGroup {
+        if (lock) SwitchRow(0, rows, R.drawable.ic_dns, "Network lock", "Only these IPs can open it", draft.lockOn, enabled) {
+            set(controller.draft.copy(lockOn = !controller.draft.lockOn))
+        }
+        SwitchRow(rows - 1, rows, R.drawable.ic_key, "Passphrase", "The recipient must enter it too", draft.passOn, enabled) {
+            set(controller.draft.copy(passOn = !controller.draft.passOn))
+        }
+    }
+    Reveal(lock && draft.lockOn) {
+        OutlinedTextField(
+            value = draft.ips,
+            onValueChange = { set(controller.draft.copy(ips = it)) },
+            enabled = enabled,
+            singleLine = true,
+            placeholder = { Text("203.0.113.7, 10.0.0.0/8") },
+            leadingIcon = { Glyph(R.drawable.ic_dns) },
+            trailingIcon = {
+                TextButton(
+                    onClick = {
+                        val list = draft.ips.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                        if (clientIp !in list) set(controller.draft.copy(ips = (list + clientIp).joinToString(", ")))
+                    },
+                    enabled = enabled, modifier = Modifier.padding(end = 4.dp),
+                ) { Text("My IP") }
+            },
+            supportingText = { Text("The server enforces it and never shows the list. Mobile data changes your IP often.") },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    Reveal(draft.passOn) {
+        SecretField(
+            draft.passphrase, { set(controller.draft.copy(passphrase = it)) }, "Passphrase", R.drawable.ic_key,
+            enabled = enabled, supportingText = "Send it over a different channel than the link.",
+        )
+    }
 }
+
+/** Slides a switched-on row's field open below the group. */
+@Composable
+private fun Reveal(visible: Boolean, content: @Composable () -> Unit) = AnimatedVisibility(
+    visible,
+    enter = expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+    exit = shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+) {
+    Column { Spacer(Modifier.height(16.dp)); content() }
+}
+
+/** A Settings-style row whose whole surface flips the switch. */
+@Composable
+private fun SwitchRow(index: Int, count: Int, icon: Int, title: String, subtitle: String, checked: Boolean, enabled: Boolean, onToggle: () -> Unit) =
+    SegmentedListItem(
+        onClick = onToggle, enabled = enabled, shapes = ListItemDefaults.segmentedShapes(index, count), colors = rowColors(),
+        leadingContent = { Glyph(icon) }, supportingContent = { Text(subtitle) }, trailingContent = { IconSwitch(checked) },
+    ) { Text(title) }
 
 @Composable
 private fun ResultPage(controller: AppController, platform: Platform, result: ShareResult) {

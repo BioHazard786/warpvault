@@ -47,7 +47,7 @@ class ControllerTest {
     )
 
     private fun AppController.createProtected(): String {
-        draft = draft.copy(text = "sk_live", passphrase = "right")
+        draft = draft.copy(text = "sk_live", passphrase = "right", passOn = true)
         create()
         assertNull(createError)
         return assertNotNull(result).link
@@ -91,7 +91,7 @@ class ControllerTest {
 
     @Test fun ipLockIsSentAndARefusalUsesNothingUp() {
         val c = controller()
-        c.draft = c.draft.copy(ips = "10.0.0.0/8")
+        c.draft = c.draft.copy(ips = "10.0.0.0/8", lockOn = true)
         val link = c.createProtected()
         assertEquals("10.0.0.0/8", server.sentIps)
         assertTrue(c.history.single().ipLocked)
@@ -106,6 +106,19 @@ class ControllerTest {
         assertEquals("198.51.100.4", s.meta?.clientIp)
         assertNotNull(server.blob)
         assertEquals(0, server.opens)
+    }
+
+    @Test fun switchedOffLocksAreKeptButNotSent() {
+        val c = controller()
+        c.draft = c.draft.copy(text = "sk_live", ips = "10.0.0.0/8", passphrase = "typed")
+        c.create()
+        assertEquals("", server.sentIps)
+        assertFalse(assertNotNull(c.result).passphrase)
+        assertEquals("10.0.0.0/8", c.draft.ips) // still there if the lock is switched back on
+
+        c.openLink(c.result!!.link)
+        c.reveal(assertNotNull(c.session)) // no passphrase needed
+        assertEquals("sk_live", assertNotNull(c.session?.secret).text())
     }
 
     @Test fun receiptsFollowTheServer() {

@@ -53,6 +53,9 @@ data class Draft(
     /** comma-separated IPs or CIDR ranges allowed to open it; blank = no lock */
     val ips: String = "",
     val passphrase: String = "",
+    /** switched off, the typed [ips] / [passphrase] are kept but not used */
+    val lockOn: Boolean = false,
+    val passOn: Boolean = false,
 )
 
 data class ShareResult(val link: String, val record: HistoryRecord, val passphrase: Boolean, val destroyed: Boolean = false)
@@ -211,14 +214,15 @@ class AppController(
                     "Too big: the limit is ${info.maxSecretSizeMb} MB including encryption overhead."
                 }
                 val key = Vault.newKey()
-                val blob = withContext(compute) { Vault.seal(secret, key, d.passphrase) }
+                val pass = if (d.passOn) d.passphrase else ""
+                val blob = withContext(compute) { Vault.seal(secret, key, pass) }
                 val views = if (d.expiry == "burn") 0 else d.views
-                val made = withContext(io) { api(url).create(blob, d.expiry, token, views, d.ips) }
+                val made = withContext(io) { api(url).create(blob, d.expiry, token, views, if (d.lockOn) d.ips else "") }
                 val link = "$url/v/${made.id}#$key"
                 val record = HistoryRecord(made.id, link, made.burn, made.createdAt, made.expiresAt, made.deleteToken, made.maxViews, made.ipLocked)
-                result = ShareResult(link, record, d.passphrase.isNotEmpty())
+                result = ShareResult(link, record, pass.isNotEmpty())
                 // back to an empty text box: a File draft with no file in it could not be sent
-                if (draft == d) draft = Draft(expiry = d.expiry, views = d.views, ips = d.ips)
+                if (draft == d) draft = Draft(expiry = d.expiry, views = d.views, ips = d.ips, lockOn = d.lockOn)
                 loaded.join()
                 setHistory((listOf(record) + history.filter { it.id != record.id }).take(MAX_HISTORY))
             } catch (e: CancellationException) {

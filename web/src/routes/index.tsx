@@ -9,6 +9,13 @@ import { AttachmentAction } from "@/components/ui/attachment"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card, CardContent, CardFooter } from "@/components/ui/card"
 import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field"
+import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
@@ -18,6 +25,7 @@ import {
 } from "@/components/ui/input-group"
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
 import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { createSecret, deleteSecret, fetchInfo, type Created } from "@/lib/api"
@@ -59,7 +67,9 @@ function CreatePage() {
   )
   const [views, setViews] = useState("") // "" = no view limit
   const [ips, setIps] = useState("")
+  const [lockOn, setLockOn] = useState(false)
   const [passphrase, setPassphrase] = useState("")
+  const [passOn, setPassOn] = useState(false)
   const [showPass, setShowPass] = useState(false)
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "")
   const [showToken, setShowToken] = useState(false)
@@ -116,8 +126,14 @@ function CreatePage() {
           ? { kind: "text", name: "", data: new TextEncoder().encode(text) }
           : { kind: "file", name: file!.name, data: new Uint8Array(await file!.arrayBuffer()) }
       const key = newKey()
-      const blob = await seal(secret, key, passphrase)
-      const created = await createSecret(blob, { expiry, views: burn ? "" : views, ips, token })
+      const pass = passOn ? passphrase : ""
+      const blob = await seal(secret, key, pass)
+      const created = await createSecret(blob, {
+        expiry,
+        views: burn ? "" : views,
+        ips: lockOn ? ips : "",
+        token,
+      })
       const link = `${location.origin}/v/${created.id}#${key}`
       addHistory({
         id: created.id,
@@ -129,7 +145,7 @@ function CreatePage() {
         expiresAt: created.expires_at,
         deleteToken: created.delete_token,
       })
-      setResult({ created, link, passphrase: passphrase !== "" })
+      setResult({ created, link, passphrase: pass !== "" })
       setText("")
       setFile(undefined)
       setPassphrase("")
@@ -275,11 +291,18 @@ function CreatePage() {
               </ToggleGroup>
             }
           >
-            {!burn && (
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="font-mono text-xs tracking-wider text-muted-foreground uppercase">
-                  Views
-                </span>
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel>{burn ? "Burn after reading" : "Expires in " + expiry}</FieldLabel>
+                <FieldDescription>
+                  {burn
+                    ? "Destroyed the first time it is opened, or after 72h if nobody does."
+                    : views
+                      ? `Destroyed after ${views === "1" ? "one view" : `${views} views`} or ${expiry}, whichever comes first.`
+                      : "Can be opened any number of times until then."}
+                </FieldDescription>
+              </FieldContent>
+              {!burn && (
                 <ToggleGroup
                   variant="outline"
                   size="sm"
@@ -297,76 +320,88 @@ function CreatePage() {
                     </ToggleGroupItem>
                   ))}
                 </ToggleGroup>
-              </div>
-            )}
-            <p className="text-sm text-muted-foreground">
-              {burn
-                ? "Destroyed the first time it is opened. If nobody opens it, it still expires after 72 hours."
-                : views
-                  ? `Destroyed after ${views === "1" ? "one view" : `${views} views`} or ${expiry} from now, whichever comes first.`
-                  : `Destroyed ${expiry} from now, however often it is opened.`}
-            </p>
-          </Section>
-
-          <Section title="Network lock" aside="optional">
-            <InputGroup>
-              <InputGroupAddon>
-                <IconNetwork />
-              </InputGroupAddon>
-              <InputGroupInput
-                placeholder="Only opens from, e.g. 203.0.113.7, 10.0.0.0/8"
-                aria-label="IP addresses or ranges allowed to open it"
-                autoComplete="off"
-                spellCheck={false}
-                className="font-mono"
-                value={ips}
-                onChange={(e) => setIps(e.target.value)}
-              />
-              {info.client_ip && (
-                <InputGroupAddon align="inline-end">
-                  <InputGroupButton
-                    size="xs"
-                    title={`Add your address, ${info.client_ip}`}
-                    onClick={addMyIp}
-                  >
-                    My IP
-                  </InputGroupButton>
-                </InputGroupAddon>
               )}
-            </InputGroup>
-            <p className="text-xs text-muted-foreground">
-              IP addresses or ranges, comma-separated. Anyone else is refused before anything is
-              used up. The server enforces it, on top of the encryption, and never shows the list to
-              the recipient.
-            </p>
+            </Field>
           </Section>
 
-          <Section title="Passphrase" aside="optional">
-            <InputGroup>
-              <InputGroupAddon>
-                <IconLock />
-              </InputGroupAddon>
-              <InputGroupInput
-                type={showPass ? "text" : "password"}
-                placeholder="The recipient must enter it too"
-                aria-label="Passphrase"
-                autoComplete="new-password"
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-              />
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton
-                  size="icon-xs"
-                  aria-label={showPass ? "Hide passphrase" : "Show passphrase"}
-                  onClick={() => setShowPass((v) => !v)}
-                >
-                  {showPass ? <IconEyeOff /> : <IconEye />}
-                </InputGroupButton>
-              </InputGroupAddon>
-            </InputGroup>
-            <p className="text-xs text-muted-foreground">
-              Mixed into the encryption key. Send it over a different channel than the link.
-            </p>
+          <Section title="Protection" aside="optional">
+            <FieldGroup>
+              <Field>
+                <Field orientation="horizontal">
+                  <FieldContent>
+                    <FieldLabel htmlFor="lock">Network lock</FieldLabel>
+                    <FieldDescription>
+                      Only these IPs can open it. The server enforces it and never shows the list.
+                    </FieldDescription>
+                  </FieldContent>
+                  <Switch id="lock" checked={lockOn} onCheckedChange={setLockOn} />
+                </Field>
+                {lockOn && (
+                  <InputGroup>
+                    <InputGroupAddon>
+                      <IconNetwork />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      autoFocus
+                      placeholder="203.0.113.7, 10.0.0.0/8"
+                      aria-label="IP addresses or ranges allowed to open it"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="font-mono"
+                      value={ips}
+                      onChange={(e) => setIps(e.target.value)}
+                    />
+                    {info.client_ip && (
+                      <InputGroupAddon align="inline-end">
+                        <InputGroupButton
+                          size="xs"
+                          title={`Add your address, ${info.client_ip}`}
+                          onClick={addMyIp}
+                        >
+                          My IP
+                        </InputGroupButton>
+                      </InputGroupAddon>
+                    )}
+                  </InputGroup>
+                )}
+              </Field>
+              <Field>
+                <Field orientation="horizontal">
+                  <FieldContent>
+                    <FieldLabel htmlFor="pass">Passphrase</FieldLabel>
+                    <FieldDescription>
+                      Mixed into the key. Send it over a different channel than the link.
+                    </FieldDescription>
+                  </FieldContent>
+                  <Switch id="pass" checked={passOn} onCheckedChange={setPassOn} />
+                </Field>
+                {passOn && (
+                  <InputGroup>
+                    <InputGroupAddon>
+                      <IconLock />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      autoFocus
+                      type={showPass ? "text" : "password"}
+                      placeholder="The recipient must enter it too"
+                      aria-label="Passphrase"
+                      autoComplete="new-password"
+                      value={passphrase}
+                      onChange={(e) => setPassphrase(e.target.value)}
+                    />
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        size="icon-xs"
+                        aria-label={showPass ? "Hide passphrase" : "Show passphrase"}
+                        onClick={() => setShowPass((v) => !v)}
+                      >
+                        {showPass ? <IconEyeOff /> : <IconEye />}
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  </InputGroup>
+                )}
+              </Field>
+            </FieldGroup>
           </Section>
 
           {info.auth_required && (
